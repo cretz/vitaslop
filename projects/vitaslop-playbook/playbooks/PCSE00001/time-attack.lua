@@ -17,7 +17,7 @@
 --   f8121  sceIoOpen Course_A.DAT            READY on the race CONFIRM: the course streams in
 --   f8474  sceGxmTextureInitTiled (first)    the race scene is built: a course intro, a look
 --                                            at the cars, then the 3-2-1 countdown
---   then   sceNgsVoiceKeyOff x2               the intro ends; the countdown begins
+--   then   nothing that repeats              GO is timed from the scene (see below)
 --
 -- THE WIZARD MAKES NO CALLS and no screen-id cell was found (a value search over two dumps of
 -- each of its ten screens found none constant per screen), so its touches replay the old script's,
@@ -36,14 +36,12 @@ local movie_closed = cue.call("sceMp4CloseFile"):happened()
 local settled      = cue.call("sceKernelCreateThread", { arg = 0, has = "auto_save" }):happened()
 local trophy       = cue.call("sceNpTrophyUnlockTrophy"):happened()
 local race_built   = cue.call("sceGxmTextureInitTiled"):happened()
--- The countdown has no call of its own. The race's audio is keyed off twice after the scene is
--- built - as the course intro ends and as the 3-2-1 begins (deterministic) - and GO is ~250
--- frames after the second. MEASURED at real speed the two land later in the sequence (GO
--- ~150 frames after the second), so the line starts within ~100 frames of GO either way. (A
--- race clock found by value search - 3000 ticks a second from GO - lives on the heap, and at
--- real speed it was elsewhere: one run read garbage there, the next a constant 0.)
-local function key_offs() return cue.call("sceNgsVoiceKeyOff") end
-local countdown   -- declared once the race scene is built
+-- The countdown has no call of its own, so it is timed from the race scene: GO is ~1010 frames
+-- after it is built (MEASURED 12-23 off the race clock in four real-speed runs: 1010, 1011, 1014,
+-- and one inside the old READY loop's 80-frame slack). It used to wait for two
+-- sceNgsVoiceKeyOff. Those only release sounds that have already ended, and the title makes one,
+-- two or three of them from run to run; they looked steady only while the title's audio was
+-- being dropped. (A race clock found by value search lives on the heap and moves.)
 
 -- { frames after the previous anchor, panel x, panel y, frames held }
 local WIZARD = {
@@ -139,9 +137,8 @@ phase("time-attack", { timeout = 120 }, function()
   shot("confirm")
   -- The course file was opened back on the COURSE screen, so READY is answered until the
   -- race scene is built.
-  repeat touch_tap(1850, 550); idle(60) until try_wait(race_built, 0.01)
+  repeat touch_tap(1850, 550) until try_wait(race_built, 1)
   split("race scene")
-  countdown = key_offs()
   idle(100)
   shot("race-intro")
 end)
@@ -246,7 +243,7 @@ local LINE = {
 phase("race", { timeout = 120 }, function()
   -- MEASURED: the intro and the countdown run ~1000 frames after the scene is built (the
   -- old script's "live by f8800" had gone stale). Throttle may be held through the countdown.
-  wait(countdown:atleast(2), { timeout = 60 })
+  idle(700)   -- 800 after the scene was built, with the 100 before the race-intro shot
   split("countdown")
   press("cross")
   idle(250)

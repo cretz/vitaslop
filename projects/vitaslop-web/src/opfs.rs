@@ -523,6 +523,18 @@ pub fn stored_addons(reader: &OpfsReader) -> Vec<(String, String)> {
     out
 }
 
+/// Where the library's OTHER titles are listed in the reader of a program that starts them:
+/// `apps/<title id>/<path under its app root>`. `opfs.js` lists them only for such a program
+/// (`vita::shell::launches_apps`).
+pub const APPS_PREFIX: &str = "apps/";
+
+/// The title ids listed under [`APPS_PREFIX`].
+pub fn stored_apps(reader: &OpfsReader) -> std::collections::BTreeSet<String> {
+    let paths = reader.paths();
+    let ids = paths.iter().filter_map(|p| p.strip_prefix(APPS_PREFIX)?.split_once('/'));
+    ids.map(|(id, _)| id.to_string()).collect()
+}
+
 /// Where a title's rePatch overlay is listed in its reader: `repatch/<stored path>`, the stored
 /// layout `vitaslop_runtime::ingest::repatch` describes. `opfs.js` lists it only while it is on.
 pub const REPATCH_PREFIX: &str = "repatch/";

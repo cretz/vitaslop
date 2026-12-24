@@ -36,6 +36,9 @@ use std::sync::{Mutex, OnceLock};
 ///   to come from by construction.
 pub const OVERRIDABLE: &[&str] = &[
     "VITASLOP_ALLOW_SOFTWARE_GPU",
+    // What a launcher started this title with - set BY THE PAGE when it follows a guest's
+    // `sceAppMgrLaunchAppBy*`, like `VITASLOP_MAIN_EXEC` for an exec. Not a tuning knob.
+    "VITASLOP_APP_PARAM",
     // `0`: pass arenas are never dropped (grow-only for the run, the old behaviour).
     "VITASLOP_ARENA_TRIM",
     "VITASLOP_ARENA_UPLOAD_PROBE",

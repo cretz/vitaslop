@@ -847,6 +847,7 @@ impl Shell {
         self.poll_loading();
         // The game, if one runs.
         let mut exec = None;
+        let mut launch = None;
         let mut menu_request = false;
         if let Some(s) = self.session.as_mut() {
             s.tick(Some(size));
@@ -862,6 +863,7 @@ impl Shell {
                 s.last_tick = Instant::now();
             }
             exec = s.take_exec();
+            launch = s.guest.take_launch();
             // The pad's way into the menu (home, or start+select held) - see `Input::pump_gamepad`.
             if s.input.take_menu_request() && !self.menu_open {
                 menu_request = true;
@@ -869,7 +871,7 @@ impl Shell {
             if let Some(st) = s.stats(Instant::now()) {
                 self.stats = Some(st);
             }
-            if exec.is_none() && s.guest.finished() && self.fatal.is_none() {
+            if exec.is_none() && launch.is_none() && s.guest.finished() && self.fatal.is_none() {
                 self.fatal = Some(match s.guest.error() {
                     Some(e) => format!("ERROR\n{e}"),
                     None => format!("The game exited after {} frames.", s.guest.frames()),
@@ -893,7 +895,16 @@ impl Shell {
             if let Some(mut s) = self.session.take() {
                 s.guest.flush_save(true);
             }
-            self.start_exec(&id, Some(path));
+            self.start_with(&id, Some(path), String::new());
+        }
+        // A launcher started another title of the library: that one takes over, through the same
+        // loading screen, with its own settings and saves.
+        if let Some(l) = launch {
+            if let Some(mut s) = self.session.take() {
+                s.guest.flush_save(true);
+            }
+            crate::log::file_line(&format!("launched {} from {}", l.title_id, self.playing.as_deref().unwrap_or("?")));
+            self.start_with(&l.title_id, None, l.param);
         }
         if self.gfx.is_none() || self.renderer.is_none() {
             return;
@@ -1060,6 +1071,10 @@ impl Shell {
                     self.fatal = Some(format!("COULD NOT START\n{e}"));
                     return;
                 }
+                if let Err(e) = guest.install_apps(&library::installed_apps()) {
+                    self.fatal = Some(format!("COULD NOT START\n{e}"));
+                    return;
+                }
                 if let Err(e) = guest.persist_to(&library::saves_dir(&l.settings.profile), &library::title_dir(&l.title_id)) {
                     self.fatal = Some(format!("COULD NOT START\n{e}"));
                     return;
@@ -1113,12 +1128,12 @@ impl Shell {
     }
 
     fn start(&mut self, id: &str) {
-        self.start_exec(id, None);
+        self.start_with(id, None, String::new());
     }
 
     /// [`Self::start`] booting `main_exec` in the title's eboot's place - what a guest's
-    /// `sceAppMgrLoadExec` asks for (see `Session::take_exec`).
-    fn start_exec(&mut self, id: &str, main_exec: Option<String>) {
+    /// `sceAppMgrLoadExec` asks for (see `Session::take_exec`) - or with a launch's parameter.
+    fn start_with(&mut self, id: &str, main_exec: Option<String>, app_param: String) {
         let s = library::effective(Some(id));
         apply_run_knobs(&s);
         // The renderer reads knobs when it is made, and it was made with the window - before
@@ -1134,7 +1149,10 @@ impl Shell {
         std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || {
-                let r = RetailGuest::new_with_exec(&dir, input2, main_exec.as_deref(), repatch.as_deref());
+                let mut r = RetailGuest::new_with_exec(&dir, input2, main_exec.as_deref(), repatch.as_deref());
+                if let Ok(guest) = r.as_mut() {
+                    guest.set_app_param(&app_param);
+                }
                 let _ = tx.send(r);
             })
             .expect("spawn the loader thread");

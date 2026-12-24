@@ -85,12 +85,12 @@ pub fn title_id(blob: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Build a `param.sfo` with the given text entries, so the reader is tested against the
     /// layout rather than against one captured file (which the repo does not carry).
-    fn sfo(entries: &[(&str, &str)]) -> Vec<u8> {
+    pub(crate) fn sfo(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut keys = Vec::new();
         let mut data = Vec::new();
         let mut index = Vec::new();

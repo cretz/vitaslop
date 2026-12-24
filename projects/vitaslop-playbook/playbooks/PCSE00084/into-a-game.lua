@@ -67,15 +67,20 @@ phase("kickoff", { timeout = 180 }, function()
   -- kick (MEASURED: 4 runs on 10-22 did). KICK is the row above it, and this list's d-pad runs
   -- the other way: UP moved the highlight to Defend L., the row BELOW (MEASURED), and the stick
   -- does not move it at all - so DOWN.
+  local function take_kick()
+    log("won the toss: taking KICK")
+    idle(10)
+    tap("down", 6, 20)
+    tap("cross", 6, 60)
+  end
   local function answer(button)
     tap(button, 6, 6)
-    if try_wait(won_toss, 1) then
-      log("won the toss: taking KICK")
-      idle(10)
-      tap("down", 6, 20)
-      tap("cross", 6, 60)
-    end
+    if try_wait(won_toss, 1) then take_kick() end
   end
+  -- Press NOTHING until the toss is decided: the CPU calls it on its own, and the winner's menu
+  -- comes up ~10 s after the field. MEASURED 12-23: a CROSS that lands on the frame the menu
+  -- arrives takes Receive before it is ever drawn, so the cue above never sees it.
+  if try_wait(won_toss, 15) then take_kick() end
   repeat
     answer("cross"); answer("triangle")
   until try_wait(kick_armed, 0.01)

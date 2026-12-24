@@ -161,6 +161,12 @@ impl VitaState {
         self.fs.set_backing(backing);
     }
 
+    /// Serve the running title's own files at `ux0:app/<title_id>/` too (see
+    /// [`mount_own_folder`](Self::mount_own_folder), which decides whether to).
+    pub(crate) fn serve_own_folder(&mut self, title_id: &str) {
+        self.fs.mount_own_folder(title_id);
+    }
+
     /// Install one add-on: its files, served by `backing` under their paths relative to the
     /// add-on's own root, appear at `addcont0:/<dir>/...`, and `sceAppUtilDrmOpen(dir)` then
     /// reports it entitled.

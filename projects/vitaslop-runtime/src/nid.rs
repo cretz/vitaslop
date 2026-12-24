@@ -809,6 +809,8 @@ pub mod pgf {
     pub const DONE_LIB: u32 = 0x07EE_1733;
     pub const OPEN: u32 = 0xBD2D_FCFF;
     pub const OPEN_USER_MEMORY: u32 = 0xB23E_D47C;
+    pub const OPEN_USER_FILE: u32 = 0xE260_E740;
+    pub const FIND_OPTIMUM_FONT: u32 = 0x8DFB_AE1B;
     pub const CLOSE: u32 = 0x4A72_93E9;
     pub const GET_CHAR_INFO: u32 = 0x6FD1_BA65;
     pub const GET_FONT_INFO: u32 = 0xF941_4FA2;
@@ -990,6 +992,85 @@ pub mod services {
     // SceNetCtl async results, SceAppMgr, SceRtc, SceMotion, and the one-call services.
     pub const NET_CTL_INET_GET_RESULT: u32 = 0x6B20_EC02;
     pub const NET_CTL_ADHOC_GET_RESULT: u32 = 0x7AE0_ED19;
+    // --- The console's shell side, for system-mode homebrew: see `vita::shell`. ---
+    /// `sceAppMgrLaunchAppByUri`
+    pub const APPMGR_LAUNCH_APP_BY_URI: u32 = 0x003C_634F;
+    /// `sceAppMgrLaunchAppByName`
+    pub const APPMGR_LAUNCH_APP_BY_NAME: u32 = 0xC9C7_7E21;
+    /// `sceAppMgrLaunchAppByName2`
+    pub const APPMGR_LAUNCH_APP_BY_NAME2: u32 = 0x4294_5D67;
+    /// `sceAppMgrGetAppParam`
+    pub const APPMGR_GET_APP_PARAM: u32 = 0x9B24_22E0;
+    /// `sceAppMgrGameDataMount`
+    pub const APPMGR_GAME_DATA_MOUNT: u32 = 0x4993_876C;
+    /// `sceAppMgrUmount`
+    pub const APPMGR_UMOUNT: u32 = 0x5E37_5921;
+    /// `sceAppMgrGetDevInfo`
+    pub const APPMGR_GET_DEV_INFO: u32 = 0x6770_5391;
+    /// `sceShellUtilLock`
+    pub const SHELL_UTIL_LOCK: u32 = 0xA953_7233;
+    /// `sceShellUtilUnlock`
+    pub const SHELL_UTIL_UNLOCK: u32 = 0x21A6_CF54;
+    /// `scePromoterUtilityDeletePkg`
+    pub const PROMOTER_UTILITY_DELETE_PKG: u32 = 0x7D46_752F;
+    /// `scePromoterUtilityPromotePkgWithRif`
+    pub const PROMOTER_UTILITY_PROMOTE_PKG_WITH_RIF: u32 = 0x8664_1BC6;
+    /// `sceRegMgrGetKeyInt`
+    pub const REG_MGR_GET_KEY_INT: u32 = 0x16DD_F3DC;
+    /// `sceRegMgrGetKeyStr`
+    pub const REG_MGR_GET_KEY_STR: u32 = 0xE188_382F;
+    /// `sceKernelGetSystemSwVersion`
+    pub const KERNEL_GET_SYSTEM_SW_VERSION: u32 = 0x5182_E212;
+    /// `sceKernelLoadStartModule`
+    pub const KERNEL_LOAD_START_MODULE: u32 = 0x2DCC_4AFA;
+    /// `sceKernelStopUnloadModule`
+    pub const KERNEL_STOP_UNLOAD_MODULE: u32 = 0x2415_F8A4;
+    /// `_vshKernelSearchModuleByName`
+    pub const VSH_SEARCH_MODULE_BY_NAME: u32 = 0x232F_0EEE;
+    /// `taiLoadKernelModule`
+    pub const TAI_LOAD_KERNEL_MODULE: u32 = 0xD6D0_86E4;
+    /// `taiStartKernelModuleForUser`
+    pub const TAI_START_KERNEL_MODULE_FOR_USER: u32 = 0xA9EB_128E;
+    /// `taiStopUnloadKernelModuleForUser`
+    pub const TAI_STOP_UNLOAD_KERNEL_MODULE_FOR_USER: u32 = 0x4C1D_F0F8;
+    /// `scePowerRequestColdReset`
+    pub const POWER_REQUEST_COLD_RESET: u32 = 0x0442_D852;
+    /// `sceNetEtherNtostr`
+    pub const NET_ETHER_NTOSTR: u32 = 0x8433_4EB2;
+    /// `sqlite3_open_v2`
+    pub const SQLITE3_OPEN_V2: u32 = 0xA1E9_8A41;
+    /// `sqlite3_close`
+    pub const SQLITE3_CLOSE: u32 = 0x7DF9_4B79;
+    /// `sqlite3_prepare_v2`
+    pub const SQLITE3_PREPARE_V2: u32 = 0xBC4B_DCF4;
+    /// `sqlite3_finalize`
+    pub const SQLITE3_FINALIZE: u32 = 0xB656_B7E2;
+    /// `sqlite3_step`
+    pub const SQLITE3_STEP: u32 = 0xCA87_55B7;
+    /// `sqlite3_bind_text`
+    pub const SQLITE3_BIND_TEXT: u32 = 0x613A_B709;
+    /// `sceShellUtilInitEvents`
+    pub const SHELL_UTIL_INIT_EVENTS: u32 = 0xE8AD_11EC;
+    /// `scePromoterUtilityInit`
+    pub const PROMOTER_UTILITY_INIT: u32 = 0x9345_1536;
+    /// `scePromoterUtilityExit`
+    pub const PROMOTER_UTILITY_EXIT: u32 = 0xC95D_24A6;
+    /// `sceSysmoduleLoadModuleInternal`
+    pub const SYSMODULE_LOAD_MODULE_INTERNAL: u32 = 0x2399_BF45;
+    /// `sceSysmoduleLoadModuleInternalWithArg`
+    pub const SYSMODULE_LOAD_MODULE_INTERNAL_WITH_ARG: u32 = 0xC3C2_6339;
+    /// `sceSysmoduleUnloadModuleInternal`
+    pub const SYSMODULE_UNLOAD_MODULE_INTERNAL: u32 = 0xFF20_6B19;
+    /// `sceSysmoduleUnloadModuleInternalWithArg`
+    pub const SYSMODULE_UNLOAD_MODULE_INTERNAL_WITH_ARG: u32 = 0xA2F4_0C4C;
+    /// `sceAppUtilMusicMount`
+    pub const APPUTIL_MUSIC_MOUNT: u32 = 0xB5ED_CBFF;
+    /// `sceSqliteConfigMallocMethods`
+    pub const SQLITE_CONFIG_MALLOC_METHODS: u32 = 0x2034_E5B7;
+    /// `sqlite3_column_text`
+    pub const SQLITE3_COLUMN_TEXT: u32 = 0x8E68_D270;
+    /// `sqlite3_column_int`
+    pub const SQLITE3_COLUMN_INT: u32 = 0xE5B6_BA01;
     pub const APPMGR_LOAD_EXEC: u32 = 0xE677_4ABC;
     pub const APPMGR_RECEIVE_SYSTEM_EVENT: u32 = 0x10B5_765F;
     pub const RTC_SET_TIME64_T: u32 = 0xA6C3_6B6A;
@@ -1808,6 +1889,8 @@ pub mod pvf {
     pub const SET_EM: u32 = 0xDFB6_77C5;
     pub const OPEN: u32 = 0xE354_34BB;
     pub const OPEN_USER_FILE: u32 = 0xD535_520F;
+    /// `scePvfFindOptimumFont`: the system font closest to a requested style.
+    pub const FIND_OPTIMUM_FONT: u32 = 0x2761_FEAC;
     /// `scePvfOpenUserMemory`: the same open from bytes the title already holds, which a
     /// path-based open cannot reach (a font unpacked from the title's own archive).
     pub const OPEN_USER_MEMORY: u32 = 0x9E65_E4ED;
@@ -2451,6 +2534,9 @@ pub fn name(func_nid: u32) -> &'static str {
         pgf::DONE_LIB => "sceFontDoneLib",
         pgf::OPEN => "sceFontOpen",
         pgf::OPEN_USER_MEMORY => "sceFontOpenUserMemory",
+        pgf::OPEN_USER_FILE => "sceFontOpenUserFile",
+        pgf::FIND_OPTIMUM_FONT => "sceFontFindOptimumFont",
+        pvf::FIND_OPTIMUM_FONT => "scePvfFindOptimumFont",
         pgf::CLOSE => "sceFontClose",
         pgf::GET_CHAR_INFO => "sceFontGetCharInfo",
         pgf::GET_FONT_INFO => "sceFontGetFontInfo",
@@ -2580,6 +2666,45 @@ pub fn name(func_nid: u32) -> &'static str {
         }
         sv::NET_CTL_INET_GET_RESULT => "sceNetCtlInetGetResult",
         sv::NET_CTL_ADHOC_GET_RESULT => "sceNetCtlAdhocGetResult",
+        sv::APPMGR_LAUNCH_APP_BY_URI => "sceAppMgrLaunchAppByUri",
+        sv::APPMGR_LAUNCH_APP_BY_NAME => "sceAppMgrLaunchAppByName",
+        sv::APPMGR_LAUNCH_APP_BY_NAME2 => "sceAppMgrLaunchAppByName2",
+        sv::APPMGR_GET_APP_PARAM => "sceAppMgrGetAppParam",
+        sv::APPMGR_GAME_DATA_MOUNT => "sceAppMgrGameDataMount",
+        sv::APPMGR_UMOUNT => "sceAppMgrUmount",
+        sv::APPMGR_GET_DEV_INFO => "sceAppMgrGetDevInfo",
+        sv::SHELL_UTIL_LOCK => "sceShellUtilLock",
+        sv::SHELL_UTIL_UNLOCK => "sceShellUtilUnlock",
+        sv::PROMOTER_UTILITY_DELETE_PKG => "scePromoterUtilityDeletePkg",
+        sv::PROMOTER_UTILITY_PROMOTE_PKG_WITH_RIF => "scePromoterUtilityPromotePkgWithRif",
+        sv::REG_MGR_GET_KEY_INT => "sceRegMgrGetKeyInt",
+        sv::REG_MGR_GET_KEY_STR => "sceRegMgrGetKeyStr",
+        sv::KERNEL_GET_SYSTEM_SW_VERSION => "sceKernelGetSystemSwVersion",
+        sv::KERNEL_LOAD_START_MODULE => "sceKernelLoadStartModule",
+        sv::KERNEL_STOP_UNLOAD_MODULE => "sceKernelStopUnloadModule",
+        sv::VSH_SEARCH_MODULE_BY_NAME => "_vshKernelSearchModuleByName",
+        sv::TAI_LOAD_KERNEL_MODULE => "taiLoadKernelModule",
+        sv::TAI_START_KERNEL_MODULE_FOR_USER => "taiStartKernelModuleForUser",
+        sv::TAI_STOP_UNLOAD_KERNEL_MODULE_FOR_USER => "taiStopUnloadKernelModuleForUser",
+        sv::POWER_REQUEST_COLD_RESET => "scePowerRequestColdReset",
+        sv::NET_ETHER_NTOSTR => "sceNetEtherNtostr",
+        sv::SQLITE3_OPEN_V2 => "sqlite3_open_v2",
+        sv::SQLITE3_CLOSE => "sqlite3_close",
+        sv::SQLITE3_PREPARE_V2 => "sqlite3_prepare_v2",
+        sv::SQLITE3_FINALIZE => "sqlite3_finalize",
+        sv::SQLITE3_STEP => "sqlite3_step",
+        sv::SQLITE3_BIND_TEXT => "sqlite3_bind_text",
+        sv::SHELL_UTIL_INIT_EVENTS => "sceShellUtilInitEvents",
+        sv::PROMOTER_UTILITY_INIT => "scePromoterUtilityInit",
+        sv::PROMOTER_UTILITY_EXIT => "scePromoterUtilityExit",
+        sv::SYSMODULE_LOAD_MODULE_INTERNAL => "sceSysmoduleLoadModuleInternal",
+        sv::SYSMODULE_LOAD_MODULE_INTERNAL_WITH_ARG => "sceSysmoduleLoadModuleInternalWithArg",
+        sv::SYSMODULE_UNLOAD_MODULE_INTERNAL => "sceSysmoduleUnloadModuleInternal",
+        sv::SYSMODULE_UNLOAD_MODULE_INTERNAL_WITH_ARG => "sceSysmoduleUnloadModuleInternalWithArg",
+        sv::APPUTIL_MUSIC_MOUNT => "sceAppUtilMusicMount",
+        sv::SQLITE_CONFIG_MALLOC_METHODS => "sceSqliteConfigMallocMethods",
+        sv::SQLITE3_COLUMN_TEXT => "sqlite3_column_text",
+        sv::SQLITE3_COLUMN_INT => "sqlite3_column_int",
         sv::APPMGR_LOAD_EXEC => "sceAppMgrLoadExec",
         sv::APPMGR_RECEIVE_SYSTEM_EVENT => "sceAppMgrReceiveSystemEvent",
         sv::MOTION_SET_DEADBAND => "sceMotionSetDeadband",

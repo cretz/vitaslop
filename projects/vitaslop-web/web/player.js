@@ -17,7 +17,7 @@ import * as gamedata from "./gamedata.js";
 import { mountTouchPad } from "./touchpad.js";
 import { mountImeInput } from "./ime-input.js";
 import { installGamepad } from "./gamepad.js";
-import { runKnobs, vocabulary, touchTitle, bundleLoaded, recoverFromMixedBuild } from "./store.js";
+import { runKnobs, vocabulary, readTitle, touchTitle, bundleLoaded, recoverFromMixedBuild } from "./store.js";
 import { renderVita } from "./vita.js";
 import * as navpad from "./navpad.js";
 
@@ -99,6 +99,7 @@ export function createPlayer({ onExit, onRestart }) {
   const notes = [];
   /// The executable the last run `sceAppMgrLoadExec`'d, for the restart that boots it.
   let execNext = null;
+  let launchParam = null;
   let fatalText = "";
   let hiddenCount = 0;
   let hardPauses = 0;
@@ -590,6 +591,9 @@ export function createPlayer({ onExit, onRestart }) {
       // restart after it is a fresh process, which starts from the title's own eboot again.
       if (execNext) knobs.VITASLOP_MAIN_EXEC = execNext;
       execNext = null;
+      // The same for what a launcher started this title with (the `[launch] ` note).
+      if (launchParam) knobs.VITASLOP_APP_PARAM = launchParam;
+      launchParam = null;
       window.__runKnobs = knobs;
       gamedata.setProfile(settings.profile);
 
@@ -664,6 +668,16 @@ export function createPlayer({ onExit, onRestart }) {
           if (d.text.startsWith("[exec] ")) {
             execNext = d.text.slice(7).trim();
             setTimeout(restart, 0);
+          }
+          // The program started another title of the library (`sceAppMgrLaunchAppBy*`): this
+          // run ends and that title plays, with its own settings and saves.
+          if (d.text.startsWith("[launch] ")) {
+            const [, id, param] = /^(\S+) ?(.*)$/s.exec(d.text.slice(9));
+            readTitle(id).then((t) => {
+              if (!t) return fatal(`COULD NOT START ${id}\nit is no longer in the library`);
+              launchParam = param;
+              switchTo(id);
+            });
           }
         } else if (d.type === "error") fatal("ERROR\n" + d.message);
         else if (d.type === "panic") fatal("RUST PANIC\n" + d.message);
@@ -751,8 +765,12 @@ export function createPlayer({ onExit, onRestart }) {
   /// (fullscreen and the orientation lock included) under the loading panel; the app's
   /// one start path does the rest.
   function restart() {
+    if (running) switchTo(meta.titleId);
+  }
+
+  /// Tear the run down and start the title `id`, which may be this one.
+  function switchTo(id) {
     if (!running) return;
-    const id = meta.titleId;
     const full = isFull();
     stop(false);
     // After the old run has let go of the title's files: an exec reboot opens the SAME files,

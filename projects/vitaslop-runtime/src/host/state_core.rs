@@ -158,6 +158,7 @@ impl VitaState {
             motion: Default::default(),
             power: Default::default(),
             shared_fb: None,
+            shell: Default::default(),
             xml: Default::default(),
             np: Default::default(),
             net_libs: Default::default(),

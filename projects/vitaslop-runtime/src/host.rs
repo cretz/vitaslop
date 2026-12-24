@@ -1318,6 +1318,9 @@ pub struct VitaState {
     /// The shell's shared framebuffer, once a system-mode homebrew opens it:
     /// `(uid, base of two 960x544 RGBA8 buffers)`.
     pub shared_fb: Option<(i32, u32, u8)>,
+    /// The console's shell side: installed applications, a pending launch - see
+    /// [`crate::vita::shell`].
+    pub shell: crate::vita::shell::ShellState,
     /// The `sce::Xml` DOM: the node arena every parsed document lives in, plus the
     /// interned guest copies of the strings handed back. See `vita::sce_xml`.
     pub xml: crate::vita::sce_xml::XmlState,

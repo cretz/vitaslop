@@ -34,7 +34,7 @@ import { listTitleFiles, openSyncRetrying, PAGE, SLOTS, DATA_OFF, H, TAG, STATE 
 const AHEAD = 16;
 
 self.onmessage = async (e) => {
-  const { id, sab } = e.data;
+  const { id, sab, apps } = e.data;
   // >>> SIZES UP FRONT, HANDLES ON FIRST READ.
   //
   // A sync access handle per file, opened before the guest starts, was the boot's cost on a
@@ -47,7 +47,7 @@ self.onmessage = async (e) => {
   let stats;
   try {
     const t0 = performance.now();
-    files = (await listTitleFiles(id)).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    files = (await listTitleFiles(id, { apps })).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const tListed = performance.now();
     sizes = new Array(files.length);
     let next = 0;

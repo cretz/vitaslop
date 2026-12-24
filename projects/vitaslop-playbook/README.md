@@ -57,6 +57,8 @@ The title id each playbook directory is named by, and the game it is. The test
 | `best-effort/PCSE00003` | Virtua Tennis 4 |
 | `best-effort/PCSE00050` | Zen Pinball 2 |
 | `best-effort/PCSE00268` | Limbo |
+| `best-effort/SKYH00001` | Left Seat (homebrew) |
+| `best-effort/VXMB00001` | VitaXMB (homebrew launcher; its playbook needs `--app <dir>` titles to list) |
 
 ## Why
 
@@ -103,6 +105,15 @@ WORKER=1 HEADLESS=1 PLAYBOOK=<path>/<TITLE_ID>/<name>.lua GAME_DIR=<extracted di
 - **Every frame is rendered** during a playbook run, so shots are faithful (a target
   painted once and sampled for a thousand frames is only right if that frame was
   rendered). `VITASLOP_HEADLESS_SHOT_EVERY` adds a shot cadence on top.
+
+### A launcher
+
+- `--app <dir>` (repeatable) installs other titles for a launcher to start. The run switches to
+  the title it launches and the SAME playbook carries on there; frame numbers restart from zero,
+  while waits and timeouts carry on.
+- In the browser a playbook lives in the run worker, which a launch replaces: it ends there. Use
+  `vitaslop-web/e2e/launcher.mjs`, which drives the page itself.
+- Homebrew is filed by its own title id, like any other title.
 
 ## Finding cues: `--discover`
 

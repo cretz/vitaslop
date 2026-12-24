@@ -24,6 +24,10 @@ in a window instead of a canvas.
   reaches the guest.
 - `--game <dir>` plays an extracted retail title (decrypt -> link -> transpile);
   without it, the committed clean-room cube.
+- `--app <dir>` (repeatable, with `--game`) installs another extracted title beside it, for a
+  homebrew launcher to list and start. A launch switches the run to that title, headless
+  included - the playbook carries on across it. The shell installs its whole library. Only a
+  program that imports the launch calls is shown any of this, and only each title's `sce_sys/`.
 
 ## Headless
 

@@ -295,6 +295,16 @@ pub fn list_titles() -> Vec<TitleMeta> {
     out
 }
 
+/// The library as a launcher running in the guest sees it (`RetailGuest::install_apps`).
+pub fn installed_apps() -> Vec<crate::retail::InstalledApp> {
+    list_titles()
+        .into_iter()
+        .map(|t| crate::retail::InstalledApp { dir: title_dir(&t.title_id), title_id: t.title_id })
+        // A title kept in its encrypted container has no readable `sce_sys/` to show.
+        .filter(|a| a.dir.join("files").join("sce_sys").is_dir())
+        .collect()
+}
+
 pub fn read_meta(dir: &Path) -> Option<TitleMeta> {
     let s = fs::read_to_string(dir.join("meta.json")).ok()?;
     let m: TitleMeta = serde_json::from_str(&s).ok()?;
