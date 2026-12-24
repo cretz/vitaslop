@@ -31,19 +31,19 @@ const MODULEMGR_NOEXEC: u32 = 0x8002_D01E;
 /// `TAI_ERROR_SYSTEM`: taiHEN's "the kernel refused".
 const TAI_ERROR_SYSTEM: u32 = 0x9001_0000;
 
-/// How long the launching application keeps running after a launch is accepted, in display
-/// frames. On a console the call RETURNS and the system switches away behind it, so the caller
+/// How long the launching application keeps running after a launch is accepted, on the guest's
+/// clock (a caller that has stopped drawing presents no frames to count). On a console the call RETURNS and the system switches away behind it, so the caller
 /// gets to finish what it does next (write its settings, exit by itself). A host that acted at
 /// once would cut that off; one that waited for an exit would wait forever on a caller that
 /// relies on being switched away from.
-const LAUNCH_GRACE_FRAMES: u64 = 60;
+const LAUNCH_GRACE_US: u64 = 1_000_000;
 
 /// One accepted launch, waiting for the front end to act on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchRequest {
     /// The application's title id, as installed.
     pub title_id: String,
-    /// The parameter string handed to it, empty when there was none.
+    /// What `sceAppMgrGetAppParam` gives it, empty when there was none.
     pub param: String,
 }
 
@@ -60,13 +60,22 @@ pub fn launches_apps(nids: impl IntoIterator<Item = u32>) -> bool {
     })
 }
 
+/// Whether a program whose imports have these NIDs works on its own folder as an installed
+/// application (see [`VitaState::mount_own_folder`]).
+fn uses_own_folder(nids: &[u32]) -> bool {
+    nids.contains(&crate::nid::services::APPMGR_UMOUNT) || launches_apps(nids.iter().copied())
+}
+
 /// What the shell side of the console holds.
 #[derive(Default)]
 pub struct ShellState {
     /// Installed applications by title id, as [`VitaState::add_installed_app`] registered them.
     apps: Vec<String>,
-    /// The launch in progress and the display frame it was accepted on.
+    /// The launch in progress and the guest time the FIRST one was accepted at: a caller that
+    /// asks again on every frame is still switched away from.
     launch: Option<(LaunchRequest, u64)>,
+    /// The parameter this program was itself started with.
+    app_param: String,
     /// `SceShellUtilLockType` bits currently locked.
     locks: u32,
     /// Registry keys already reported as unknown. A launcher polls some of them every frame.
@@ -104,14 +113,36 @@ impl VitaState {
             .map(String::as_str)
     }
 
-    /// The launch the front end should perform NOW, if any: once the launching application has
-    /// ended, or has had [`LAUNCH_GRACE_FRAMES`] to do so.
-    pub fn take_launch_request(&mut self, frame: u64, finished: bool) -> Option<LaunchRequest> {
-        let (_, at) = self.shell.launch.as_ref()?;
-        if !finished && frame < at + LAUNCH_GRACE_FRAMES {
-            return None;
+    /// Serve the running title's own files at `ux0:app/<its title id>/` as well, for a program
+    /// (by its imports' NIDs) that looks for them there. The id is its own `param.sfo`'s. Call
+    /// before the guest runs, after the title's own backing.
+    pub fn mount_own_folder(&mut self, nids: &[u32]) {
+        if !uses_own_folder(nids) {
+            return;
         }
+        let sfo = self.read_file("app0:sce_sys/param.sfo");
+        match sfo.and_then(|b| crate::ingest::sfo::title_id(&b)) {
+            Some(id) => self.serve_own_folder(&id),
+            None => tracing::warn!(target: "vitaslop::cb", "this title's param.sfo names no title id, so its files are not at ux0:app/ as well"),
+        }
+    }
+
+    /// Whether the launching application has had [`LAUNCH_GRACE_US`] since its launch was
+    /// accepted, so the system ends it.
+    pub(super) fn launch_due(&mut self) -> bool {
+        let Some(at) = self.shell.launch.as_ref().map(|l| l.1) else { return false };
+        self.guest_mono_us() >= at + LAUNCH_GRACE_US
+    }
+
+    /// The launch the front end should perform now that the launching application has ENDED - by
+    /// itself, or because its time was up ([`launch_due`](Self::launch_due)).
+    pub fn take_launch_request(&mut self) -> Option<LaunchRequest> {
         self.shell.launch.take().map(|(r, _)| r)
+    }
+
+    /// Start this program with `param`, a [`LaunchRequest`]'s. Call before the guest runs.
+    pub fn set_app_param(&mut self, param: &str) {
+        self.shell.app_param = param.to_string();
     }
 
     /// Say once per key that the registry has no value for it.
@@ -128,7 +159,9 @@ impl VitaState {
         };
         tracing::info!(target: "vitaslop::status", title_id = id, param, "launching another application");
         let request = LaunchRequest { title_id: id, param: param.to_string() };
-        self.shell.launch = Some((request, self.cur_frame()));
+        let at = self.shell.launch.as_ref().map(|l| l.1);
+        let at = at.unwrap_or_else(|| self.guest_mono_us());
+        self.shell.launch = Some((request, at));
         0
     }
 }
@@ -158,25 +191,18 @@ fn uri_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `psgm:play?titleid=<id>[&...]` -> the title id and the rest of the query, which is the
-/// started application's parameter. `None` for every other URI.
-fn parse_play_uri(uri: &str) -> Option<(String, String)> {
+/// `psgm:play?titleid=<id>[&...]` -> the title id. `None` for every other URI.
+fn parse_play_uri(uri: &str) -> Option<String> {
     let query = uri.strip_prefix("psgm:play?")?;
-    let mut id = None;
-    let mut rest = Vec::new();
-    for pair in query.split('&') {
-        match pair.split_once('=') {
-            Some((k, v)) if k.eq_ignore_ascii_case("titleid") => id = Some(uri_decode(v)),
-            _ => rest.push(pair),
-        }
-    }
-    Some((id?, rest.join("&")))
+    let mut pairs = query.split('&').filter_map(|p| p.split_once('='));
+    pairs.find(|(k, _)| k.eq_ignore_ascii_case("titleid")).map(|(_, v)| uri_decode(v))
 }
 
 /// int sceAppMgrLaunchAppByUri(int flags, const char *uri)
 ///
 /// `psgm:play?titleid=` starts an installed application. Every other scheme opens one of the
-/// SYSTEM's own (settings, browser, store), which are not on this console.
+/// SYSTEM's own (settings, browser, store), which are not on this console. The started one's
+/// parameter is the whole URI, in the form vitasdk's `appmgr.h` shows for `sceAppMgrGetAppParam`.
 pub(super) fn launch_app_by_uri(ctx: &mut GuestCtx, st: &mut VitaState) {
     let uri = ctx.arg(1);
     if uri == 0 {
@@ -185,7 +211,7 @@ pub(super) fn launch_app_by_uri(ctx: &mut GuestCtx, st: &mut VitaState) {
     }
     let uri = ctx.read_cstr(uri, 1024);
     let r = match parse_play_uri(&uri) {
-        Some((id, param)) => st.request_launch(&id, &param),
+        Some(id) => st.request_launch(&id, &format!("type=LAUNCH_APP_BY_URI&uri={uri}")),
         None => {
             tracing::warn!(target: "vitaslop::cb", uri, "launch refused: the URI opens a system application this console does not have");
             APPMGR_ERROR_PARAM
@@ -218,6 +244,24 @@ fn launch_named(ctx: &mut GuestCtx, st: &mut VitaState, name: u32, param: u32) {
     ctx.ret(r);
 }
 
+/// int sceAppMgrGetAppParam(char *param)
+///
+/// What this program was started with, in the caller's 1024 bytes; empty when the player started
+/// it from the library.
+pub(super) fn get_app_param(ctx: &mut GuestCtx, st: &mut VitaState) {
+    let out = ctx.arg(0);
+    if out == 0 {
+        ctx.ret(APPMGR_ERROR_NULL_POINTER);
+        return;
+    }
+    let mut buf = [0u8; 1024];
+    let param = st.shell.app_param.as_bytes();
+    let n = param.len().min(buf.len() - 1);
+    buf[..n].copy_from_slice(&param[..n]);
+    ctx.write_bytes(out, &buf[..=n]);
+    ctx.ret(0);
+}
+
 /// int sceAppMgrGameDataMount(const char *app_path, const char *patch_path,
 ///     const char *rif_path, char *mount_point)
 ///
@@ -233,8 +277,9 @@ pub(super) fn game_data_mount(ctx: &mut GuestCtx, _st: &mut VitaState) {
 
 /// int sceAppMgrUmount(const char *mount_point)
 ///
-/// A homebrew unmounts `app0:` to reach its own folder writable at `ux0:app/<title id>/`. Both
-/// spellings already work here at once, so that one succeeds; no other mount was ever made.
+/// A homebrew unmounts `app0:` to reach its own folder writable at `ux0:app/<title id>/`. For a
+/// program that imports this, both spellings work at once ([`VitaState::mount_own_folder`]), so
+/// that one succeeds; no other mount was ever made.
 pub(super) fn umount(ctx: &mut GuestCtx, _st: &mut VitaState) {
     let p = ctx.arg(0);
     let r = if p == 0 {
@@ -488,6 +533,32 @@ mod tests {
     use crate::nid::services as nid;
     use crate::world::DeterministicWorld;
 
+    /// A title's own files, `app0:data/a.bin` among them, whose id is TEST00003.
+    struct OwnFiles(Vec<u8>);
+    impl OwnFiles {
+        fn get(&self, key: &str) -> Option<&[u8]> {
+            match key {
+                "sce_sys/param.sfo" => Some(&self.0),
+                "data/a.bin" => Some(b"shipped"),
+                _ => None,
+            }
+        }
+    }
+    impl FileBacking for OwnFiles {
+        fn len(&self, key: &str) -> Option<usize> {
+            self.get(key).map(<[u8]>::len)
+        }
+        fn read_at(&self, key: &str, off: usize, buf: &mut [u8]) -> usize {
+            let src = self.get(key).expect("asked under its own key, whichever way the guest spelled it");
+            let n = (src.len() - off).min(buf.len());
+            buf[..n].copy_from_slice(&src[off..off + n]);
+            n
+        }
+        fn keys(&self) -> Vec<String> {
+            vec!["sce_sys/param.sfo".into(), "Data/a.bin".into()]
+        }
+    }
+
     struct OneFile;
     impl FileBacking for OneFile {
         fn len(&self, key: &str) -> Option<usize> {
@@ -510,13 +581,22 @@ mod tests {
 
     /// Call `f` through the real dispatch with integer arguments; returns r0.
     fn call(st: &mut VitaState, mem: &mut [u8], f: u32, args: [u32; 4]) -> u32 {
+        dispatch(st, mem, f, args).0
+    }
+
+    /// [`call`], for what the dispatch then does with the calling thread.
+    fn outcome(st: &mut VitaState, mem: &mut [u8], f: u32, args: [u32; 4]) -> SvcOutcome {
+        dispatch(st, mem, f, args).1
+    }
+
+    fn dispatch(st: &mut VitaState, mem: &mut [u8], f: u32, args: [u32; 4]) -> (u32, SvcOutcome) {
         let mut regs = [0u32; 16];
         regs[..4].copy_from_slice(&args);
         let mut vfp = [0u32; crate::host::VFP_ARG_COUNT];
         let mut guest = crate::host::SliceMemory(mem);
         let mut ctx = GuestCtx::new(&mut regs, &mut vfp, &mut guest, 0);
-        crate::vita::dispatch(0, f, &mut ctx, st);
-        regs[0]
+        let outcome = crate::vita::dispatch(0, f, &mut ctx, st);
+        (regs[0], outcome)
     }
 
     fn put(mem: &mut [u8], at: usize, s: &str) {
@@ -525,7 +605,7 @@ mod tests {
     }
 
     /// An installed application lists under `ux0:app/`, reads there, and a launch of it is
-    /// accepted once and handed over only after the launcher ended or had its grace.
+    /// accepted once, with the URI as the started title's parameter.
     #[test]
     fn an_installed_app_is_listed_read_and_launched() {
         let (mut st, mut mem) = (state(), vec![0u8; 0x1000]);
@@ -536,10 +616,58 @@ mod tests {
 
         put(&mut mem, 0x100, "psgm:play?titleid=test00001&param=a%20b");
         assert_eq!(call(&mut st, &mut mem, nid::APPMGR_LAUNCH_APP_BY_URI, [0x20000, 0x100, 0, 0]), 0);
-        assert_eq!(st.take_launch_request(LAUNCH_GRACE_FRAMES - 1, false), None, "still in its grace");
-        let want = LaunchRequest { title_id: "TEST00001".into(), param: "param=a%20b".into() };
-        assert_eq!(st.take_launch_request(1, true), Some(want));
-        assert_eq!(st.take_launch_request(1000, true), None, "handed over once");
+        let l = st.take_launch_request().expect("accepted");
+        assert_eq!(l.title_id, "TEST00001");
+        assert_eq!(st.take_launch_request(), None, "handed over once");
+
+        let mut started = state();
+        started.set_app_param(&l.param);
+        assert_eq!(call(&mut started, &mut mem, nid::APPMGR_GET_APP_PARAM, [0x400, 0, 0, 0]), 0);
+        let want = b"type=LAUNCH_APP_BY_URI&uri=psgm:play?titleid=test00001&param=a%20b\0";
+        assert_eq!(&mem[0x400..0x400 + want.len()], want);
+    }
+
+    /// The caller keeps running for its grace on the guest's clock - with no frame presented, and
+    /// however often it asks again - and is then ended at its next call.
+    #[test]
+    fn a_launching_program_is_ended_when_its_grace_is_up() {
+        let (mut st, mut mem) = (state(), vec![0u8; 0x1000]);
+        st.set_preemptive(true);
+        st.add_installed_app("TEST00001", Box::new(OneFile));
+        put(&mut mem, 0x100, "TEST00001");
+        let launch = |st: &mut VitaState, mem: &mut [u8]| outcome(st, mem, nid::APPMGR_LAUNCH_APP_BY_NAME2, [0x100, 0, 0, 0]);
+        for _ in 0..4 {
+            assert!(matches!(launch(&mut st, &mut mem), SvcOutcome::Continue));
+            st.charge_cpu_quantum(LAUNCH_GRACE_US / 4);
+        }
+        assert!(matches!(launch(&mut st, &mut mem), SvcOutcome::Halt));
+        assert!(st.take_launch_request().is_some());
+    }
+
+    /// The title's own folder at `ux0:app/<id>/` is its `app0:`: the same files, listed under
+    /// their own names, and a file written there is read back through either spelling.
+    #[test]
+    fn the_running_titles_folder_is_its_app0() {
+        let mut st = state();
+        let sfo = crate::ingest::sfo::tests::sfo(&[("TITLE_ID", "TEST00003")]);
+        st.set_file_backing(Box::new(OwnFiles(sfo)));
+        st.mount_own_folder(&[]);
+        assert_eq!(st.read_file("ux0:app/TEST00003/data/a.bin"), None, "only for a program that asks");
+        st.mount_own_folder(&[nid::APPMGR_UMOUNT]);
+        let own = "ux0:app/TEST00003/data/a.bin";
+        assert_eq!(st.read_file(own).as_deref(), Some(&b"shipped"[..]));
+        let names: Vec<String> = st.list_dir("ux0:app/TEST00003").into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Data", "sce_sys"]);
+        assert!(!st.game_data_dirty() && st.game_data().is_empty(), "nothing was written yet");
+
+        const WRONLY_CREAT: u32 = 0x0002 | 0x0200;
+        let fd = st.io_open(own, WRONLY_CREAT);
+        assert!(fd > 0);
+        st.io_write(fd, b"changed");
+        st.io_close(fd);
+        assert_eq!(st.read_file(own).as_deref(), Some(&b"changed"[..]));
+        assert_eq!(st.read_file("app0:data/a.bin").as_deref(), Some(&b"changed"[..]));
+        assert_eq!(st.game_data().files, [("ux0:/app/test00003/data/a.bin".to_string(), b"changed".to_vec())]);
     }
 
     /// A launch of something not installed, or of a system application, is an error and starts
@@ -558,7 +686,7 @@ mod tests {
         ] {
             assert_eq!(call(&mut st, &mut mem, f, args), APPMGR_ERROR_PARAM);
         }
-        assert_eq!(st.take_launch_request(1000, true), None);
+        assert_eq!(st.take_launch_request(), None);
     }
 
     /// The registry and the system-parameter route report one language and one user name.

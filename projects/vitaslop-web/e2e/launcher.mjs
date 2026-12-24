@@ -3,7 +3,7 @@
 // check that the page is then playing THAT title and that it draws.
 //
 // What only this covers: the library listed to the launcher out of OPFS (`apps/<id>/sce_sys/`),
-// the `[launch] <id>` note, and the page's switch from one title to another (player.js). The
+// the `[launch] <id> <parameter>` note, and the page's switch from one title to another (player.js). The
 // desktop playbook of a launcher covers the guest side of the same calls.
 //
 // Env:  LAUNCHER     the launcher's .vpk

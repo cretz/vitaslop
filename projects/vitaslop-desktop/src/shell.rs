@@ -895,7 +895,7 @@ impl Shell {
             if let Some(mut s) = self.session.take() {
                 s.guest.flush_save(true);
             }
-            self.start_exec(&id, Some(path));
+            self.start_with(&id, Some(path), String::new());
         }
         // A launcher started another title of the library: that one takes over, through the same
         // loading screen, with its own settings and saves.
@@ -904,7 +904,7 @@ impl Shell {
                 s.guest.flush_save(true);
             }
             crate::log::file_line(&format!("launched {} from {}", l.title_id, self.playing.as_deref().unwrap_or("?")));
-            self.start(&l.title_id);
+            self.start_with(&l.title_id, None, l.param);
         }
         if self.gfx.is_none() || self.renderer.is_none() {
             return;
@@ -1128,12 +1128,12 @@ impl Shell {
     }
 
     fn start(&mut self, id: &str) {
-        self.start_exec(id, None);
+        self.start_with(id, None, String::new());
     }
 
     /// [`Self::start`] booting `main_exec` in the title's eboot's place - what a guest's
-    /// `sceAppMgrLoadExec` asks for (see `Session::take_exec`).
-    fn start_exec(&mut self, id: &str, main_exec: Option<String>) {
+    /// `sceAppMgrLoadExec` asks for (see `Session::take_exec`) - or with a launch's parameter.
+    fn start_with(&mut self, id: &str, main_exec: Option<String>, app_param: String) {
         let s = library::effective(Some(id));
         apply_run_knobs(&s);
         // The renderer reads knobs when it is made, and it was made with the window - before
@@ -1149,7 +1149,10 @@ impl Shell {
         std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || {
-                let r = RetailGuest::new_with_exec(&dir, input2, main_exec.as_deref(), repatch.as_deref());
+                let mut r = RetailGuest::new_with_exec(&dir, input2, main_exec.as_deref(), repatch.as_deref());
+                if let Ok(guest) = r.as_mut() {
+                    guest.set_app_param(&app_param);
+                }
                 let _ = tx.send(r);
             })
             .expect("spawn the loader thread");

@@ -999,6 +999,8 @@ pub mod services {
     pub const APPMGR_LAUNCH_APP_BY_NAME: u32 = 0xC9C7_7E21;
     /// `sceAppMgrLaunchAppByName2`
     pub const APPMGR_LAUNCH_APP_BY_NAME2: u32 = 0x4294_5D67;
+    /// `sceAppMgrGetAppParam`
+    pub const APPMGR_GET_APP_PARAM: u32 = 0x9B24_22E0;
     /// `sceAppMgrGameDataMount`
     pub const APPMGR_GAME_DATA_MOUNT: u32 = 0x4993_876C;
     /// `sceAppMgrUmount`
@@ -2667,6 +2669,7 @@ pub fn name(func_nid: u32) -> &'static str {
         sv::APPMGR_LAUNCH_APP_BY_URI => "sceAppMgrLaunchAppByUri",
         sv::APPMGR_LAUNCH_APP_BY_NAME => "sceAppMgrLaunchAppByName",
         sv::APPMGR_LAUNCH_APP_BY_NAME2 => "sceAppMgrLaunchAppByName2",
+        sv::APPMGR_GET_APP_PARAM => "sceAppMgrGetAppParam",
         sv::APPMGR_GAME_DATA_MOUNT => "sceAppMgrGameDataMount",
         sv::APPMGR_UMOUNT => "sceAppMgrUmount",
         sv::APPMGR_GET_DEV_INFO => "sceAppMgrGetDevInfo",

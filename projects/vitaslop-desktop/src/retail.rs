@@ -378,6 +378,7 @@ impl RetailGuest {
             }
             (None, None) => {}
         }
+        env.state.mount_own_folder(&import_nids);
         // Its add-on directories, ahead of the add-ons themselves (`mount_addons`, later). One the
         // player has not installed is present all the same, as the plugin reports it.
         if let Some(o) = &overlay {
@@ -925,11 +926,15 @@ impl RetailGuest {
         Ok(apps.len())
     }
 
-    /// The application the guest asked the system to start, once it is time to switch to it
+    /// The application the guest asked the system to start, once the guest has ended
     /// (`VitaState::take_launch_request`).
     pub fn take_launch(&mut self) -> Option<vitaslop_runtime::vita::shell::LaunchRequest> {
-        let (frame, finished) = (self.frames(), self.finished);
-        self.sched.host().state.take_launch_request(frame, finished)
+        self.finished.then(|| self.sched.host().state.take_launch_request()).flatten()
+    }
+
+    /// Start this title with a launch's parameter (`VitaState::set_app_param`).
+    pub fn set_app_param(&mut self, param: &str) {
+        self.sched.host().state.set_app_param(param);
     }
 
     /// The executable the guest's `sceAppMgrLoadExec` asked to replace this process with, if
@@ -2363,16 +2368,24 @@ pub fn headless_check(
     // and targets the frame render built. See `VitaState::complete_scene_now`.
     let periodic_shared: std::sync::Arc<std::sync::Mutex<Option<vitaslop_native::GeneralRenderer>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
-    if shot_every > 0 || play.is_some() {
-        std::fs::create_dir_all(&shot_dir).map_err(|e| format!("mkdir: {e}"))?;
-        *periodic_shared.lock().unwrap() =
-            Some(vitaslop_native::GeneralRenderer::new().ok_or("no GPU adapter")?);
+    // Every guest this run boots gets it, the one an exec or a launch puts in the first's place
+    // included.
+    let install_hook = |guest: &RetailGuest| {
+        if periodic_shared.lock().unwrap().is_none() {
+            return;
+        }
         let hook_renderer = periodic_shared.clone();
         guest.install_complete_scene_hook(Box::new(move |scenes| {
             let mut g = hook_renderer.lock().unwrap_or_else(|e| e.into_inner());
             let Some(r) = g.as_mut() else { return Vec::new() };
             r.complete_scenes(scenes)
         }));
+    };
+    if shot_every > 0 || play.is_some() {
+        std::fs::create_dir_all(&shot_dir).map_err(|e| format!("mkdir: {e}"))?;
+        *periodic_shared.lock().unwrap() =
+            Some(vitaslop_native::GeneralRenderer::new().ok_or("no GPU adapter")?);
+        install_hook(&guest);
     }
     let mut frame_ms: Vec<f64> = Vec::new();
     // >>> THE HICCUP LOG: per-frame `(frame, guest ms, render ms, scenes, draws)` for every
@@ -2419,6 +2432,8 @@ pub fn headless_check(
         {
             println!("headless: frame {}: the title exec'd {path} - booting it", guest.frames());
             guest = RetailGuest::new_with_exec(&dir, input.clone(), Some(&path), repatch.as_deref())?;
+            install_hook(&guest);
+            vitaslop_playbook::engine::on_new_program();
             if let Some(root) = addons.as_deref() {
                 guest.mount_addons(root)?;
             }
@@ -2438,6 +2453,9 @@ pub fn headless_check(
             // The old guest goes first: two titles' memory at once is a peak neither needs.
             drop(guest);
             guest = RetailGuest::new_with_exec(&dir, input.clone(), None, None)?;
+            guest.set_app_param(&l.param);
+            install_hook(&guest);
+            vitaslop_playbook::engine::on_new_program();
             guest.install_apps(&apps)?;
             if let Some(root) = save_dir.as_deref() {
                 guest.persist_to(root, &dir)?;
@@ -3204,23 +3222,24 @@ impl RetailApp {
     /// for the build (a compile-cache hit after the first time).
     fn follow_exec(&mut self, path: &str) -> Result<(), String> {
         println!("frame {}: the title exec'd {path} - booting it", self.session.guest.frames());
-        self.reboot(Some(path))
+        self.reboot(Some(path), "")
     }
 
     /// The guest started another installed title (see [`RetailGuest::take_launch`]): that one
     /// takes this window over. The add-ons and overlay of the command line were the first's.
-    fn follow_launch(&mut self, title_id: &str) -> Result<(), String> {
-        println!("frame {}: launched {title_id} - booting it", self.session.guest.frames());
-        self.boot.dir = launched_dir(&self.boot.apps, title_id)?;
+    fn follow_launch(&mut self, launch: &vitaslop_runtime::vita::shell::LaunchRequest) -> Result<(), String> {
+        println!("frame {}: launched {} - booting it", self.session.guest.frames(), launch.title_id);
+        self.boot.dir = launched_dir(&self.boot.apps, &launch.title_id)?;
         (self.boot.addons, self.boot.repatch) = (None, None);
-        self.reboot(None)
+        self.reboot(None, &launch.param)
     }
 
     /// Replace the running guest with the title [`Boot`] names, or with one of its executables.
-    fn reboot(&mut self, exec: Option<&str>) -> Result<(), String> {
+    fn reboot(&mut self, exec: Option<&str>, app_param: &str) -> Result<(), String> {
         self.session.guest.flush_save(true);
         let b = &self.boot;
         let mut guest = RetailGuest::new_with_exec(&b.dir, b.input.clone(), exec, b.repatch.as_deref())?;
+        guest.set_app_param(app_param);
         guest.install_apps(&b.apps)?;
         if let Some(root) = b.addons.as_deref() {
             guest.mount_addons(root)?;
@@ -3326,7 +3345,7 @@ impl ApplicationHandler for RetailApp {
                     return;
                 }
                 if let Some(l) = self.session.guest.take_launch()
-                    && let Err(e) = self.follow_launch(&l.title_id)
+                    && let Err(e) = self.follow_launch(&l)
                 {
                     eprintln!("error: booting the launched {}: {e}", l.title_id);
                     event_loop.exit();

@@ -1335,6 +1335,11 @@ pub fn dispatch(
     ctx: &mut GuestCtx,
     st: &mut VitaState,
 ) -> SvcOutcome {
+    // The program started another one and has had its time to finish (see `vita::shell`): the
+    // system ends it here, at whatever it calls next.
+    if st.launch_due() {
+        return SvcOutcome::Halt;
+    }
     // A GXM call that names a DEFERRED context acts on that context: the host paths that act
     // on "the" context (precomputed-state binds, default-uniform reserves, ...) are pointed at
     // it for the call. Free unless the title has made a deferred context at all.
@@ -2815,6 +2820,7 @@ fn dispatch_inner(
         sv_nid::APPMGR_LAUNCH_APP_BY_URI => cont!(shell::launch_app_by_uri(ctx, st)),
         sv_nid::APPMGR_LAUNCH_APP_BY_NAME => cont!(shell::launch_app_by_name(ctx, st)),
         sv_nid::APPMGR_LAUNCH_APP_BY_NAME2 => cont!(shell::launch_app_by_name2(ctx, st)),
+        sv_nid::APPMGR_GET_APP_PARAM => cont!(shell::get_app_param(ctx, st)),
         sv_nid::APPMGR_GAME_DATA_MOUNT => cont!(shell::game_data_mount(ctx, st)),
         sv_nid::APPMGR_UMOUNT => cont!(shell::umount(ctx, st)),
         sv_nid::APPMGR_GET_DEV_INFO => cont!(shell::get_dev_info(ctx, st)),

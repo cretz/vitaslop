@@ -5316,6 +5316,10 @@ async fn setup_game(
     for id in &apps {
         env.state.note_installed_app(id);
     }
+    env.state.mount_own_folder(&linked.imports.iter().map(|&(_, nid)| nid).collect::<Vec<_>>());
+    if let Ok(param) = vitaslop_runtime::knobs::var("VITASLOP_APP_PARAM") {
+        env.state.set_app_param(&param);
+    }
     if let Some(files) = resident {
         for (path, bytes) in files.into_files() {
             env.state.add_file(&path, bytes);
@@ -6924,16 +6928,6 @@ async fn live_loop(
             if fast && now() < ff_deadline && sched.frames() < ff_to {
                 acc = FRAME_MS;
             }
-            // >>> ANOTHER TITLE STARTED (`sceAppMgrLaunchAppBy*`): the page ends this run and plays
-            // that one. Like `[exec] ` below, the note is the whole protocol, and it goes
-            // straight to the console because `logging::note` prints only under a knob.
-            {
-                let ended = !matches!(report_step, RunReport::FramesReached(_));
-                let launch = sched.host.lock().unwrap().state.take_launch_request(frames, ended);
-                if let Some(l) = launch {
-                    web_sys::console::log_1(&JsValue::from_str(&format!("[launch] {}", l.title_id)));
-                }
-            }
             match report_step {
                 // Reached the next flip and still within budget: keep going.
                 RunReport::FramesReached(n) if n < max_frames => {}
@@ -6996,6 +6990,12 @@ async fn live_loop(
                     // every run, and a player without the knob would otherwise never reboot.
                     if let Some(path) = sched.host.lock().unwrap().state.exec_request.take() {
                         web_sys::console::log_1(&JsValue::from_str(&format!("[exec] {path}")));
+                    }
+                    // >>> ANOTHER TITLE STARTED (`sceAppMgrLaunchAppBy*`): the page plays that one.
+                    // The same kind of note: the title id, then what the title is started with
+                    // (which comes back as `VITASLOP_APP_PARAM`).
+                    if let Some(l) = sched.host.lock().unwrap().state.take_launch_request() {
+                        web_sys::console::log_1(&JsValue::from_str(&format!("[launch] {} {}", l.title_id, l.param)));
                     }
                     // The run's determinism signature, when one was folded - the number two runs
                     // of the same input must agree on.

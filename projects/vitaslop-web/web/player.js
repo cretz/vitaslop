@@ -99,6 +99,7 @@ export function createPlayer({ onExit, onRestart }) {
   const notes = [];
   /// The executable the last run `sceAppMgrLoadExec`'d, for the restart that boots it.
   let execNext = null;
+  let launchParam = null;
   let fatalText = "";
   let hiddenCount = 0;
   let hardPauses = 0;
@@ -590,6 +591,9 @@ export function createPlayer({ onExit, onRestart }) {
       // restart after it is a fresh process, which starts from the title's own eboot again.
       if (execNext) knobs.VITASLOP_MAIN_EXEC = execNext;
       execNext = null;
+      // The same for what a launcher started this title with (the `[launch] ` note).
+      if (launchParam) knobs.VITASLOP_APP_PARAM = launchParam;
+      launchParam = null;
       window.__runKnobs = knobs;
       gamedata.setProfile(settings.profile);
 
@@ -668,8 +672,12 @@ export function createPlayer({ onExit, onRestart }) {
           // The program started another title of the library (`sceAppMgrLaunchAppBy*`): this
           // run ends and that title plays, with its own settings and saves.
           if (d.text.startsWith("[launch] ")) {
-            const id = d.text.slice(9).trim();
-            readTitle(id).then((t) => (t ? switchTo(id) : fatal(`COULD NOT START ${id}\nit is no longer in the library`)));
+            const [, id, param] = /^(\S+) ?(.*)$/s.exec(d.text.slice(9));
+            readTitle(id).then((t) => {
+              if (!t) return fatal(`COULD NOT START ${id}\nit is no longer in the library`);
+              launchParam = param;
+              switchTo(id);
+            });
           }
         } else if (d.type === "error") fatal("ERROR\n" + d.message);
         else if (d.type === "panic") fatal("RUST PANIC\n" + d.message);

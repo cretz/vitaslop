@@ -109,7 +109,8 @@ WORKER=1 HEADLESS=1 PLAYBOOK=<path>/<TITLE_ID>/<name>.lua GAME_DIR=<extracted di
 ### A launcher
 
 - `--app <dir>` (repeatable) installs other titles for a launcher to start. The run switches to
-  the title it launches and the SAME playbook carries on there; frame numbers restart from zero.
+  the title it launches and the SAME playbook carries on there; frame numbers restart from zero,
+  while waits and timeouts carry on.
 - In the browser a playbook lives in the run worker, which a launch replaces: it ends there. Use
   `vitaslop-web/e2e/launcher.mjs`, which drives the page itself.
 - Homebrew is filed by its own title id, like any other title.

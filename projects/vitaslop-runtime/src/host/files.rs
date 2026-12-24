@@ -237,6 +237,9 @@ pub struct FileTable {
     /// [`VitaState::add_addcont`]). `backed_src` names the one serving a key; a key absent
     /// from it is served by backing 0.
     pub(super) backings: Vec<Box<dyn FileBacking>>,
+    /// `ux0:/app/<title id>/` as a key prefix, once the running title's own files are served
+    /// there as well as at `app0:` (see [`mount_own_folder`](FileTable::mount_own_folder)).
+    pub(super) own_folder: Option<String>,
     pub(super) backed_src: std::collections::HashMap<String, usize>,
     /// Read-only PSARC archives found among the title's own files, mounted so that a
     /// path INSIDE one resolves as an ordinary file. See [`crate::psarc`] for why a
@@ -552,6 +555,38 @@ impl FileTable {
         self.mount_archives(&added);
     }
 
+    /// Serve every file the running title was installed with at `ux0:/app/<title_id>/` too.
+    ///
+    /// Reads of either spelling reach the same backing under the same key. A write goes to the
+    /// `ux0:` spelling, which is the writable and persisted one, and from then on a read through
+    /// `app0:` gives the written file as well - on a console the two are one folder.
+    pub(super) fn mount_own_folder(&mut self, title_id: &str) {
+        let shown = format!("ux0:/app/{title_id}/");
+        let root = vfs_key(&shown) + "/";
+        // A key with a mount in it is an add-on's or another application's.
+        let own: Vec<(String, usize)> =
+            self.backed.iter().filter(|(k, _)| !k.contains(':')).map(|(k, n)| (k.clone(), *n)).collect();
+        for (key, n) in own {
+            let name = self.originals.get(&key).unwrap_or(&key);
+            self.originals.insert(format!("{root}{key}"), format!("{shown}{name}"));
+            self.backed.insert(format!("{root}{key}"), n);
+        }
+        self.own_folder = Some(root);
+    }
+
+    /// The key a READ of `path` resolves to: [`vfs_key`], except that an `app0:` file the title
+    /// has rewritten through its `ux0:app/` folder is that written file.
+    fn read_key(&self, path: &str) -> String {
+        let key = vfs_key(path);
+        if let Some(root) = self.own_folder.as_ref().filter(|_| !key.contains(':')) {
+            let written = format!("{root}{key}");
+            if self.files.contains_key(&written) {
+                return written;
+            }
+        }
+        key
+    }
+
     /// Mark the persisted set as changed, if `key` is part of it.
     ///
     /// Called from every mutating path below. Gated on the mount so the ordinary case -
@@ -665,6 +700,8 @@ impl FileTable {
             return Some(data[start..end].to_vec());
         }
         if let Some(&size) = self.backed.get(key) {
+            // A file in the title's own `ux0:app/` folder is the `app0:` one of the same name.
+            let key = self.own_folder.as_ref().and_then(|root| key.strip_prefix(root.as_str())).unwrap_or(key);
             let backing = self
                 .backings
                 .get(self.backed_src.get(key).copied().unwrap_or(0))?;
@@ -728,9 +765,9 @@ impl FileTable {
 
     /// Open `path` per the SCE_O_* `flags`; returns a new fd or a negative errno.
     pub(super) fn open(&mut self, path: &str, flags: u32) -> i32 {
-        let path = vfs_key(path);
         let readable = flags & SCE_O_RDWR == SCE_O_RDONLY || flags & SCE_O_RDWR == SCE_O_RDWR;
         let writable = flags & SCE_O_WRONLY != 0;
+        let path = if writable { vfs_key(path) } else { self.read_key(path) };
         let exists = self.has(&path);
 
         if !exists {
@@ -1232,13 +1269,13 @@ impl FileTable {
 
     /// The size of `path` if it exists (for sceIoGetstat).
     pub(super) fn size_of(&self, path: &str) -> Option<u64> {
-        self.byte_len(&vfs_key(path)).map(|n| n as u64)
+        self.byte_len(&self.read_key(path)).map(|n| n as u64)
     }
 
     /// The whole contents of `path` if it exists, cloned. For consumers that need a
     /// file's bytes in one shot without managing a descriptor (e.g. loading a font).
     pub(super) fn read_all(&self, path: &str) -> Option<Vec<u8>> {
-        let key = vfs_key(path);
+        let key = self.read_key(path);
         let n = self.byte_len(&key)?;
         self.read_range(&key, 0, n)
     }
@@ -1282,10 +1319,11 @@ impl FileTable {
             .cloned()
             .collect();
         out.dirs.sort();
+        // The names of what is exported, not of every installed file `ux0:app/` shows.
         out.originals = self
             .originals
             .iter()
-            .filter(|(k, _)| is_persisted_mount(k))
+            .filter(|(k, _)| is_persisted_mount(k) && (self.files.contains_key(*k) || self.dirs.contains(*k)))
             .map(|(k, o)| (k.clone(), o.clone()))
             .collect();
         out.originals.sort();

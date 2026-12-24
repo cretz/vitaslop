@@ -172,10 +172,17 @@ struct Cues {
     /// taken into `vals` at the next input frame like any other state.
     pixels: Vec<Option<f64>>,
     input: u64,
+    /// Guest time over the whole run. The clock of a program that took over from another starts
+    /// from zero, so it counts on from `base_us` - see [`on_new_program`].
     guest_us: u64,
+    base_us: u64,
 }
 
 impl Cues {
+    fn set_clock(&mut self, program_us: u64) {
+        self.guest_us = self.guest_us.max(self.base_us + program_us);
+    }
+
     /// A cue described in full, children included, so a timeout names what it was waiting
     /// for (`call sceIoOpen(r0 has "title") >= 1`) rather than an id.
     fn label(&self, id: CueId) -> String {
@@ -307,6 +314,7 @@ fn new_engine(name: String, source: Source, header: Vec<(String, String)>, wall:
             pixels: vec![],
             input: 0,
             guest_us: 0,
+            base_us: 0,
         },
         traces: vec![],
         ctrl: CtrlFrame::default(),
@@ -377,9 +385,20 @@ pub fn on_display_frame(display: u64, guest_us: u64) {
         && let Some(e) = g.as_mut()
     {
         e.display = display;
-        e.cues.guest_us = e.cues.guest_us.max(guest_us);
+        e.cues.set_clock(guest_us);
         e.check_deadlines();
         e.pump_inline();
+    }
+}
+
+/// The host booted another program in the running one's place (an exec, or a launcher's launch).
+/// Its frames and its clock start from zero; the playbook and its time carry on.
+pub fn on_new_program() {
+    if let Ok(mut g) = ENGINE.lock()
+        && let Some(e) = g.as_mut()
+    {
+        e.cues.base_us = e.cues.guest_us;
+        e.last_tick_display = None;
     }
 }
 
@@ -555,7 +574,7 @@ impl Engine {
         self.display = display;
         self.ticks += 1;
         self.cues.input = self.input_frame();
-        self.cues.guest_us = self.cues.guest_us.max(guest_us);
+        self.cues.set_clock(guest_us);
         self.sample(mem);
         if matches!(self.source, Source::Tape(_)) {
             // Taken out for the tick rather than cloned: a long tape is thousands of changes.
@@ -1068,6 +1087,28 @@ mod tests {
         let back = Tape::parse(&text).unwrap();
         assert_eq!(back.changes, report.tape.changes, "{text}");
         assert!(report.tape.notes.iter().any(|n| n.text == "split opened" && n.display == 5), "{text}");
+    }
+
+    /// A launch or an exec replaces the program, whose clock and frames start over: a wait takes
+    /// its own length in the new one, not that plus everything the first one ran for.
+    #[test]
+    fn a_wait_keeps_its_length_in_a_program_that_took_over() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+            phase("both", { timeout = 20 }, function()
+              wait(cue.seconds(5))
+              tap("start", 1, 1)
+              wait(cue.seconds(1))
+              hold("cross", 2)
+            end)
+        "#;
+        start(opts(), src, Some(Box::new(MluaVm::new()))).unwrap();
+        let mem = Mem { value: 0 };
+        assert!((1..=330).any(|f| frame(f, &mem, None).buttons == START), "the first program's 5 s");
+        on_new_program();
+        let at = (1..=600).find(|&f| frame(f, &mem, None).buttons == CROSS).expect("the second program's 1 s");
+        assert!((55..=70).contains(&at), "1 s is 60 frames, took {at}");
+        finish();
     }
 
     #[test]

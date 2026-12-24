@@ -14,7 +14,7 @@ until a chosen display frame with `VITASLOP_ARM_AT_FRAME`, which is what
 makes a first-hit watchpoint usable deep inside a game instead of firing
 during boot.
 
-608 knobs.
+609 knobs.
 
 | knob | read in | what it does |
 |---|---|---|
@@ -22,6 +22,7 @@ during boot.
 | `VITASLOP_AAC_DIR` | vitaslop-aac/tests/oracle.rs | The `AudioSpecificConfig` an ADTS header describes: 5 bits of object type, 4 of |
 | `VITASLOP_ALLOW_SOFTWARE_GPU` | vitaslop-web/src/lib.rs | Whether a run may proceed on a software rasteriser (`VITASLOP_ALLOW_SOFTWARE_GPU`). |
 | `VITASLOP_AMBIENT_PROBE` | vitaslop-frontend/src/settings.rs | The knobs every run starts from. |
+| `VITASLOP_APP_PARAM` | vitaslop-web/src/lib.rs | - |
 | `VITASLOP_ARENA_TRIM` | vitaslop-platform/src/gpu.rs | The 2026-09-28 memory bounds, each with its arm back (`=0`): `VITASLOP_SUBRECT_POOL` |
 | `VITASLOP_ARENA_UPLOAD_PROBE` | vitaslop-platform/src/gpu.rs | `VITASLOP_ARENA_UPLOAD_PROBE=1` - time the SAME bytes through the other upload path, a |
 | `VITASLOP_ARM_AT_FRAME` | vitaslop-native/src/threaded.rs | Linear-memory offset of the "diagnostics armed" word, when this build was |
