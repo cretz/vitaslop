@@ -158,7 +158,7 @@ fn main() {
             println!("vitaslop import <pkg|zip|folder> add a title to the library ({})", library::library_dir().display());
             println!("vitaslop list                    list the library");
             println!("vitaslop serve [--port N]        host the web front end from this binary");
-            println!("vitaslop --game <dir> [--headless <shot-dir>] [--save-dir <dir>] [--addons <dir>] [--repatch <dir>]");
+            println!("vitaslop --game <dir> [--headless <shot-dir>] [--save-dir <dir>] [--addons <dir>] [--repatch <dir>] [--app <dir>]...");
             println!("vitaslop --game <dir> --headless <out> (--playbook <file.lua> | --tape <file>) [--discover]");
             println!("vitaslop --cube                  the built-in demo");
             return;
@@ -202,6 +202,22 @@ fn main() {
             },
             None => None,
         };
+        // `--app <dir>`, any number of times: another imported title installed on this console,
+        // for a launcher to list and start. The title itself is installed too, as on a console.
+        let mut apps = Vec::new();
+        let named = args.windows(2).filter(|w| w[0] == "--app").map(|w| w[1].as_str());
+        let named: Vec<&str> = named.collect();
+        if !named.is_empty() {
+            for d in std::iter::once(dir.as_str()).chain(named) {
+                match retail::InstalledApp::at(std::path::Path::new(d)) {
+                    Ok(a) => apps.push(a),
+                    Err(e) => {
+                        eprintln!("--app {d}: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+        }
         // `--playbook <file.lua>` plays the title by a playbook; `--tape <file>` replays a tape a
         // playbook run recorded; `--discover` adds the call/string-argument table cues are
         // found from. Headless only. See `vitaslop-playbook`.
@@ -222,13 +238,13 @@ fn main() {
         }
         let result = match args.iter().position(|a| a == "--headless") {
             Some(h) => match args.get(h + 1) {
-                Some(shot) => retail::headless_check(dir.into(), shot.into(), save_dir, addons, repatch, play, discover),
+                Some(shot) => retail::headless_check(dir.into(), shot.into(), save_dir, addons, repatch, apps, play, discover),
                 None => {
                     eprintln!("--headless requires a shot directory");
                     std::process::exit(2);
                 }
             },
-            None => retail::run(dir.into(), save_dir, addons, repatch),
+            None => retail::run(dir.into(), save_dir, addons, repatch, apps),
         };
         if let Err(e) = result {
             eprintln!("error: {e}");

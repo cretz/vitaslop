@@ -41,6 +41,7 @@ pub mod processmgr;
 pub mod pvf;
 pub mod sce_xml;
 pub mod services;
+pub mod shell;
 pub mod sync;
 pub mod sysmem;
 pub mod threadmgr;
@@ -1904,6 +1905,8 @@ fn dispatch_inner(
         pgf_nid::DONE_LIB => cont!(pgf::done_lib(ctx, st)),
         pgf_nid::OPEN => cont!(pgf::open(ctx, st)),
         pgf_nid::OPEN_USER_MEMORY => cont!(pgf::open_user_memory(ctx, st)),
+        pgf_nid::OPEN_USER_FILE => cont!(pgf::open_user_file(ctx, st)),
+        pgf_nid::FIND_OPTIMUM_FONT | pvf_nid::FIND_OPTIMUM_FONT => cont!(pgf::find_optimum_font(ctx, st)),
         pgf_nid::CLOSE => cont!(pgf::close(ctx, st)),
         pgf_nid::GET_CHAR_INFO => cont!(pgf::get_char_info(ctx, st)),
         pgf_nid::GET_FONT_INFO => cont!(pgf::get_font_info(ctx, st)),
@@ -2808,6 +2811,37 @@ fn dispatch_inner(
             cont!(services::net_ctl_get_result(ctx, st))
         }
         sv_nid::APPMGR_RECEIVE_SYSTEM_EVENT => cont!(services::appmgr_receive_system_event(ctx, st)),
+        // The console's shell side, for system-mode homebrew (see `vita::shell`).
+        sv_nid::APPMGR_LAUNCH_APP_BY_URI => cont!(shell::launch_app_by_uri(ctx, st)),
+        sv_nid::APPMGR_LAUNCH_APP_BY_NAME => cont!(shell::launch_app_by_name(ctx, st)),
+        sv_nid::APPMGR_LAUNCH_APP_BY_NAME2 => cont!(shell::launch_app_by_name2(ctx, st)),
+        sv_nid::APPMGR_GAME_DATA_MOUNT => cont!(shell::game_data_mount(ctx, st)),
+        sv_nid::APPMGR_UMOUNT => cont!(shell::umount(ctx, st)),
+        sv_nid::APPMGR_GET_DEV_INFO => cont!(shell::get_dev_info(ctx, st)),
+        sv_nid::SHELL_UTIL_LOCK => cont!(shell::shell_util_lock(ctx, st)),
+        sv_nid::SHELL_UTIL_UNLOCK => cont!(shell::shell_util_unlock(ctx, st)),
+        sv_nid::REG_MGR_GET_KEY_INT => cont!(shell::reg_get_key_int(ctx, st)),
+        sv_nid::REG_MGR_GET_KEY_STR => cont!(shell::reg_get_key_str(ctx, st)),
+        sv_nid::KERNEL_GET_SYSTEM_SW_VERSION => cont!(shell::get_system_sw_version(ctx, st)),
+        sv_nid::KERNEL_LOAD_START_MODULE => cont!(shell::load_start_module(ctx, st)),
+        sv_nid::NET_ETHER_NTOSTR => cont!(shell::net_ether_ntostr(ctx, st)),
+        sv_nid::SQLITE3_OPEN_V2 => cont!(shell::sqlite_open_v2(ctx, st)),
+        sv_nid::SQLITE3_CLOSE => cont!(shell::sqlite_close(ctx, st)),
+        sv_nid::SQLITE3_PREPARE_V2 => cont!(shell::sqlite_prepare_v2(ctx, st)),
+        sv_nid::SQLITE3_FINALIZE => cont!(shell::sqlite_finalize(ctx, st)),
+        sv_nid::PROMOTER_UTILITY_DELETE_PKG | sv_nid::PROMOTER_UTILITY_PROMOTE_PKG_WITH_RIF => {
+            cont!(shell::promoter_refused(ctx, st))
+        }
+        sv_nid::KERNEL_STOP_UNLOAD_MODULE | sv_nid::VSH_SEARCH_MODULE_BY_NAME => {
+            cont!(shell::no_such_module(ctx, st))
+        }
+        sv_nid::TAI_LOAD_KERNEL_MODULE
+        | sv_nid::TAI_START_KERNEL_MODULE_FOR_USER
+        | sv_nid::TAI_STOP_UNLOAD_KERNEL_MODULE_FOR_USER => {
+            cont!(shell::tai_refused(ctx, st))
+        }
+        sv_nid::SQLITE3_STEP | sv_nid::SQLITE3_BIND_TEXT => cont!(shell::sqlite_misuse(ctx, st)),
+        sv_nid::POWER_REQUEST_COLD_RESET => shell::cold_reset(ctx, st),
         // Ends the run rather than returning: the title asked to be replaced.
         sv_nid::APPMGR_LOAD_EXEC => services::appmgr_load_exec(ctx, st),
         sv_nid::SHUTTER_SOUND_PLAY => cont!(services::shutter_sound_play(ctx, st)),
@@ -3357,6 +3391,21 @@ fn dispatch_inner(
         // term has nothing to fail at. Titles reach this from their own no-network cleanup
         // path (which is where `sceNetCtlInetGetInfo` reporting NOT_CONNECTED sends them).
         | sv_nid::NP_SCORE_TERM
+        // The rest of the shell side that has nothing to do: the event library and the package
+        // installer's own setup, the internal modules (linked in like every other), the music
+        // folder (`ux0:` is always mounted), SQLite's allocator hook, and the column readers,
+        // whose documented answer without a row is NULL and 0.
+        | sv_nid::SHELL_UTIL_INIT_EVENTS
+        | sv_nid::PROMOTER_UTILITY_INIT
+        | sv_nid::PROMOTER_UTILITY_EXIT
+        | sv_nid::SYSMODULE_LOAD_MODULE_INTERNAL
+        | sv_nid::SYSMODULE_LOAD_MODULE_INTERNAL_WITH_ARG
+        | sv_nid::SYSMODULE_UNLOAD_MODULE_INTERNAL
+        | sv_nid::SYSMODULE_UNLOAD_MODULE_INTERNAL_WITH_ARG
+        | sv_nid::APPUTIL_MUSIC_MOUNT
+        | sv_nid::SQLITE_CONFIG_MALLOC_METHODS
+        | sv_nid::SQLITE3_COLUMN_TEXT
+        | sv_nid::SQLITE3_COLUMN_INT
         // The requested module is already linked into the image, so a load succeeds.
         | sv_nid::SYSMODULE_LOAD_MODULE
         // SceAppMgr: claim the shared background-music port. On the console this

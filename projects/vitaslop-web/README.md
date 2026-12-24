@@ -79,6 +79,10 @@ All of it is in the origin's private file system; nothing leaves the browser.
   `addons/<dir>/...`, so the storage worker, its page ring and every SMP guest worker carry
   them with no change; the engine serves each one's `files/` at `addcont0:/<dir>/`.
   Removing the title removes its add-ons.
+- A program that starts other titles (a homebrew launcher) also sees every library title's
+  `sce_sys/` files, listed under `apps/<titleId>/` and served at `ux0:app/<titleId>/`. The prepare
+  step says whether a program is one (`launcher`). Its launch reaches the page as a
+  `[launch] <titleId>` note, and the page switches to that title (`e2e/launcher.mjs`).
 - `library/<titleId>/` - the library record: `meta.json` (title, sizes, dates) and the
   `icon0.png` / `pic0.png` taken from the package at import.
 - `gamedata/<titleId>/` (default profile) and `gamedata-profiles/<profile>/<titleId>/` -

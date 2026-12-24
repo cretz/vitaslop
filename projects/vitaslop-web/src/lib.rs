@@ -4970,7 +4970,7 @@ pub async fn transpile_title(source: JsValue, host_off: u32) -> Result<JsValue, 
     logging::init();
     let perf = global_performance().ok_or_else(|| JsValue::from_str("no performance clock"))?;
     let t_mount = perf.now();
-    let Mounted { linked, .. } = mount_and_link(source).await?;
+    let Mounted { linked, launcher, .. } = mount_and_link(source).await?;
     let t_link = perf.now();
     // `host_off` is the RUN worker's reservation (`reserve_guest_region`), which this
     // throwaway worker never sees itself: the module is emitted for where the guest will
@@ -5020,6 +5020,9 @@ pub async fn transpile_title(source: JsValue, host_off: u32) -> Result<JsValue, 
         },
     )?;
     js_sys::Reflect::set(&out, &JsValue::from_str("runtimeOff"), &JsValue::from_f64(built.runtime_off as f64))?;
+    // The run worker opens the title's storage before it links anything, so this is how it knows
+    // to list the library's other titles as well (`opfs::stored_apps`).
+    js_sys::Reflect::set(&out, &JsValue::from_str("launcher"), &JsValue::from_bool(launcher))?;
     // The module's BYTES, for the transpile cache (transpile-worker.js stores them and drops
     // them before posting the result - they are tens of MB).
     js_sys::Reflect::set(&out, &JsValue::from_str("wasm"), &js_sys::Uint8Array::from(&built.wasm[..]))?;
@@ -5053,6 +5056,10 @@ struct Mounted {
     resident: Option<vitaslop_runtime::ingest::vfs::MemVfs>,
     /// The add-ons `backing` also serves, by directory name (see `opfs::stored_addons`).
     addons: Vec<String>,
+    /// The library titles `backing` also serves, by title id (see `opfs::stored_apps`).
+    apps: Vec<String>,
+    /// Whether the program can start another title (`vita::shell::launches_apps`).
+    launcher: bool,
     nfiles: usize,
     decrypt_ms: f64,
 }
@@ -5101,6 +5108,7 @@ async fn mount_and_link(source: JsValue) -> Result<Mounted, JsValue> {
     let mut backing: Option<Box<dyn vitaslop_runtime::host::FileBacking>> = None;
     let mut resident: Option<MemVfs> = None;
     let mut addons: Vec<String> = Vec::new();
+    let mut apps: Vec<String> = Vec::new();
     let nfiles;
     let modules_elf;
 
@@ -5148,6 +5156,7 @@ async fn mount_and_link(source: JsValue) -> Result<Mounted, JsValue> {
             }
             modules_elf = with_main_exec(modules, execs)?;
             let stored = opfs::stored_addons(&reader);
+            let stored_apps = opfs::stored_apps(&reader);
             let mut b = opfs::OpfsBacking::new(reader, dump.files_prefix);
             // The title's add-ons, served by the same reader under the mount the title
             // lists. One whose content id does not name the folder it was stored in is
@@ -5166,6 +5175,14 @@ async fn mount_and_link(source: JsValue) -> Result<Mounted, JsValue> {
                         )))
                     }
                 }
+            }
+            // The rest of the library, where a console keeps installed applications.
+            for id in stored_apps {
+                b.add_mount(&format!("{}{id}/", opfs::APPS_PREFIX), &format!("ux0:/app/{id}"));
+                apps.push(id);
+            }
+            if !apps.is_empty() {
+                logging::note(&format!("installed applications: {}", apps.join(" ")));
             }
             // The overlay goes over all of it, replacing what it carries - the plugin's rule.
             let n = b.overlay(&format!("{}{}", opfs::REPATCH_PREFIX, vitaslop_runtime::ingest::repatch::APP_DIR), "");
@@ -5238,7 +5255,8 @@ async fn mount_and_link(source: JsValue) -> Result<Mounted, JsValue> {
         "[setup] heap after decrypt+link: {} MB",
         wasm_heap_mb()
     ));
-    Ok(Mounted { linked, backing, resident, addons, nfiles, decrypt_ms })
+    let launcher = vitaslop_runtime::vita::shell::launches_apps(linked.imports.iter().map(|&(_, nid)| nid));
+    Ok(Mounted { linked, backing, resident, addons, apps, launcher, nfiles, decrypt_ms })
 }
 
 async fn setup_game(
@@ -5248,7 +5266,7 @@ async fn setup_game(
     audio_ring: &JsValue,
 ) -> Result<GameSetup, JsValue> {
     let perf = global_performance().ok_or_else(|| JsValue::from_str("no performance clock"))?;
-    let Mounted { linked, backing, resident, addons, nfiles, decrypt_ms } = mount_and_link(source).await?;
+    let Mounted { linked, backing, resident, addons, apps, nfiles, decrypt_ms, .. } = mount_and_link(source).await?;
 
     // The host's location provider. Created and registered HERE rather than passed in by
     // each engine, because both engines want exactly the same cell and the exported
@@ -5294,6 +5312,9 @@ async fn setup_game(
     }
     for name in &addons {
         env.state.note_addcont(name);
+    }
+    for id in &apps {
+        env.state.note_installed_app(id);
     }
     if let Some(files) = resident {
         for (path, bytes) in files.into_files() {
@@ -6902,6 +6923,16 @@ async fn live_loop(
             // ahead; otherwise fall out and let the wall clock pace the next frame.
             if fast && now() < ff_deadline && sched.frames() < ff_to {
                 acc = FRAME_MS;
+            }
+            // >>> ANOTHER TITLE STARTED (`sceAppMgrLaunchAppBy*`): the page ends this run and plays
+            // that one. Like `[exec] ` below, the note is the whole protocol, and it goes
+            // straight to the console because `logging::note` prints only under a knob.
+            {
+                let ended = !matches!(report_step, RunReport::FramesReached(_));
+                let launch = sched.host.lock().unwrap().state.take_launch_request(frames, ended);
+                if let Some(l) = launch {
+                    web_sys::console::log_1(&JsValue::from_str(&format!("[launch] {}", l.title_id)));
+                }
             }
             match report_step {
                 // Reached the next flip and still within budget: keep going.

@@ -198,6 +198,8 @@ impl Overlay {
 /// tracks the newest presented frame and whether the run has ended.
 pub struct RetailGuest {
     sched: ThreadedScheduler<VitaEnv>,
+    /// Every host function the title imports - see [`RetailGuest::install_apps`].
+    import_nids: Vec<u32>,
     /// Every scene of the newest presented frame, in submission order.
     scenes: Vec<Scene>,
     /// The display buffers the guest FLIPPED while those scenes were captured - see
@@ -338,6 +340,7 @@ impl RetailGuest {
     let linked = linked.map_err(|e| format!("link: {e:?}"))?;
 
         let world: Box<dyn World + Send> = Box::new(DesktopWorld::new(input));
+        let import_nids: Vec<u32> = linked.imports.iter().map(|&(_, nid)| nid).collect();
         let mut env = VitaEnv::new(linked.imports.clone(), linked.base, linked.mem_bytes, world);
         // Movie playback decodes on this machine's own H.264 decoder. Installing the port
         // here rather than inside the engine is what keeps the engine free of a decoder:
@@ -448,7 +451,7 @@ impl RetailGuest {
             .capture
             .set_signature_wanted(vitaslop_runtime::knobs::flag("VITASLOP_SIGNATURE") || signature_every() != 0);
         let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        Ok(RetailGuest { sched, scenes: Vec::new(), presents: Vec::new(), finished: false, err: None, ended_by: None, save: None, build_ms, last_advance_us: 0 })
+        Ok(RetailGuest { sched, import_nids, scenes: Vec::new(), presents: Vec::new(), finished: false, err: None, ended_by: None, save: None, build_ms, last_advance_us: 0 })
     }
 
     /// Keep this title's saved state under `root`, and put back whatever a previous run
@@ -897,6 +900,36 @@ impl RetailGuest {
     }
     pub fn finished(&self) -> bool {
         self.finished
+    }
+
+    /// Install `apps` for a guest that can start them (see `vita::shell`): each one's
+    /// `sce_sys/` - its name, icon and pictures - appears under `ux0:app/<title id>/`, and a
+    /// launch of it is accepted. The rest of an installed title is not mounted: it is what the
+    /// title's own boot opens. Call before the first step, like [`mount_addons`](Self::mount_addons).
+    pub fn install_apps(&mut self, apps: &[InstalledApp]) -> Result<usize, String> {
+        let st = &mut self.sched.host().state;
+        if !vitaslop_runtime::vita::shell::launches_apps(self.import_nids.iter().copied()) {
+            return Ok(0);
+        }
+        for app in apps {
+            let root = app.dir.join("files").join("sce_sys");
+            let files = crate::diskvfs::DiskVfs::open(&root)
+                .map_err(|e| format!("installed app {}: {e}", app.title_id))?
+                .under("")
+                .into_iter()
+                .map(|(rel, p)| (format!("sce_sys/{rel}"), p))
+                .collect();
+            st.add_installed_app(&app.title_id, Box::new(crate::diskvfs::DiskBacking::new(files)));
+        }
+        println!("installed apps: {} shown to this title", apps.len());
+        Ok(apps.len())
+    }
+
+    /// The application the guest asked the system to start, once it is time to switch to it
+    /// (`VitaState::take_launch_request`).
+    pub fn take_launch(&mut self) -> Option<vitaslop_runtime::vita::shell::LaunchRequest> {
+        let (frame, finished) = (self.frames(), self.finished);
+        self.sched.host().state.take_launch_request(frame, finished)
     }
 
     /// The executable the guest's `sceAppMgrLoadExec` asked to replace this process with, if
@@ -2071,6 +2104,32 @@ fn wall_ms() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
+/// A title the guest may start: its id and the directory its import was written to.
+#[derive(Clone, Debug)]
+pub struct InstalledApp {
+    pub title_id: String,
+    pub dir: PathBuf,
+}
+
+impl InstalledApp {
+    /// The imported title in `dir`, named by its own `param.sfo`.
+    pub fn at(dir: &Path) -> Result<InstalledApp, String> {
+        let sfo = dir.join("files").join("sce_sys").join("param.sfo");
+        let bytes = std::fs::read(&sfo).map_err(|e| format!("{}: {e}", sfo.display()))?;
+        let title_id = vitaslop_runtime::ingest::sfo::title_id(&bytes)
+            .ok_or_else(|| format!("{}: names no title id", sfo.display()))?;
+        Ok(InstalledApp { title_id, dir: dir.to_path_buf() })
+    }
+}
+
+/// The directory of the installed app a launch named. It was accepted against this same list.
+fn launched_dir(apps: &[InstalledApp], title_id: &str) -> Result<PathBuf, String> {
+    apps.iter()
+        .find(|a| a.title_id == title_id)
+        .map(|a| a.dir.clone())
+        .ok_or_else(|| format!("launched {title_id}, which is not among the installed apps"))
+}
+
 /// Start the playbook engine for `play` (or for discovery alone, which records calls while
 /// the built-in input runs). Before the guest is built, so the first pad read is seen.
 fn start_play(play: Option<&Play>, discover: bool, dir: &Path) -> Result<(), String> {
@@ -2115,16 +2174,19 @@ fn start_play(play: Option<&Play>, discover: bool, dir: &Path) -> Result<(), Str
 }
 
 pub fn headless_check(
-    dir: PathBuf,
+    mut dir: PathBuf,
     shot_dir: PathBuf,
     // `--save-dir <root>`: keep the guest's own saved state across runs, under
     // `<root>/<title>/`. OFF by default here on purpose - a headless run is the render and
     // timing oracle, and a save read back in changes what the title draws.
     save_dir: Option<PathBuf>,
     // `--addons <root>`: install the add-ons under it (see `RetailGuest::mount_addons`).
-    addons: Option<PathBuf>,
+    mut addons: Option<PathBuf>,
     // `--repatch <dir>`: lay that rePatch overlay over the title (see `ingest::repatch`).
-    repatch: Option<PathBuf>,
+    mut repatch: Option<PathBuf>,
+    // `--app <dir>`, repeated: the other titles installed on this console, which a launcher
+    // lists and starts (see `RetailGuest::install_apps`).
+    apps: Vec<InstalledApp>,
     // `--playbook` / `--tape`: what drives input; `--discover`: record the
     // call table cues are found from. See `vitaslop-playbook`.
     play: Option<Play>,
@@ -2149,6 +2211,7 @@ pub fn headless_check(
     if let Some(root) = addons.as_deref() {
         guest.mount_addons(root)?;
     }
+    guest.install_apps(&apps)?;
     if let Some(root) = save_dir.as_deref() {
         guest.persist_to(root, &dir)?;
     }
@@ -2359,6 +2422,23 @@ pub fn headless_check(
             if let Some(root) = addons.as_deref() {
                 guest.mount_addons(root)?;
             }
+            guest.install_apps(&apps)?;
+            if let Some(root) = save_dir.as_deref() {
+                guest.persist_to(root, &dir)?;
+            }
+        }
+        // >>> ANOTHER TITLE. A launcher asked the system to start an installed app: that one is
+        // this run from here on, with the same input, its frames from zero. The add-ons and the
+        // overlay named on the command line were the FIRST title's.
+        if let Some(l) = guest.take_launch() {
+            println!("headless: frame {}: launched {} (param {:?}) - booting it", guest.frames(), l.title_id, l.param);
+            guest.flush_save(true);
+            dir = launched_dir(&apps, &l.title_id)?;
+            (addons, repatch) = (None, None);
+            // The old guest goes first: two titles' memory at once is a peak neither needs.
+            drop(guest);
+            guest = RetailGuest::new_with_exec(&dir, input.clone(), None, None)?;
+            guest.install_apps(&apps)?;
             if let Some(root) = save_dir.as_deref() {
                 guest.persist_to(root, &dir)?;
             }
@@ -2958,7 +3038,13 @@ pub fn headless_check(
 
 /// Run the retail title in `dir` in a live window until the window closes or the guest
 /// exits. Blocks until the event loop ends.
-pub fn run(dir: PathBuf, save_dir: Option<PathBuf>, addons: Option<PathBuf>, repatch: Option<PathBuf>) -> Result<(), String> {
+pub fn run(
+    dir: PathBuf,
+    save_dir: Option<PathBuf>,
+    addons: Option<PathBuf>,
+    repatch: Option<PathBuf>,
+    apps: Vec<InstalledApp>,
+) -> Result<(), String> {
     let input: SharedInput = Arc::new(Mutex::new(DesktopInput::default()));
     let mut guest = RetailGuest::new_with_exec(&dir, input.clone(), None, repatch.as_deref())?;
     if let Some(root) = addons.as_deref() {
@@ -2967,6 +3053,7 @@ pub fn run(dir: PathBuf, save_dir: Option<PathBuf>, addons: Option<PathBuf>, rep
     if let Some(root) = save_dir.as_deref() {
         guest.persist_to(root, &dir)?;
     }
+    guest.install_apps(&apps)?;
     println!("loaded {} (decrypt + link + transpile {:.0} ms)", dir.display(), guest.build_ms);
     println!("controls: the default keyboard map (see the shell's settings); a gamepad also works; Space pauses, Esc quits");
 
@@ -2979,7 +3066,7 @@ pub fn run(dir: PathBuf, save_dir: Option<PathBuf>, addons: Option<PathBuf>, rep
     let exit_at = std::env::var("VITASLOP_WINDOW_FRAMES").ok().and_then(|v| v.trim().parse::<u64>().ok());
     let mut app = RetailApp {
         session: Session::new(guest, input.clone(), Input::new(&settings), pause_on_blur),
-        boot: Boot { dir, save_dir, addons, repatch, input, pause_on_blur },
+        boot: Boot { dir, save_dir, addons, repatch, apps, input, pause_on_blur },
         window: None,
         gfx: None,
         exit_at,
@@ -3106,6 +3193,7 @@ struct Boot {
     save_dir: Option<PathBuf>,
     addons: Option<PathBuf>,
     repatch: Option<PathBuf>,
+    apps: Vec<InstalledApp>,
     input: SharedInput,
     pause_on_blur: bool,
 }
@@ -3116,9 +3204,24 @@ impl RetailApp {
     /// for the build (a compile-cache hit after the first time).
     fn follow_exec(&mut self, path: &str) -> Result<(), String> {
         println!("frame {}: the title exec'd {path} - booting it", self.session.guest.frames());
+        self.reboot(Some(path))
+    }
+
+    /// The guest started another installed title (see [`RetailGuest::take_launch`]): that one
+    /// takes this window over. The add-ons and overlay of the command line were the first's.
+    fn follow_launch(&mut self, title_id: &str) -> Result<(), String> {
+        println!("frame {}: launched {title_id} - booting it", self.session.guest.frames());
+        self.boot.dir = launched_dir(&self.boot.apps, title_id)?;
+        (self.boot.addons, self.boot.repatch) = (None, None);
+        self.reboot(None)
+    }
+
+    /// Replace the running guest with the title [`Boot`] names, or with one of its executables.
+    fn reboot(&mut self, exec: Option<&str>) -> Result<(), String> {
         self.session.guest.flush_save(true);
         let b = &self.boot;
-        let mut guest = RetailGuest::new_with_exec(&b.dir, b.input.clone(), Some(path), b.repatch.as_deref())?;
+        let mut guest = RetailGuest::new_with_exec(&b.dir, b.input.clone(), exec, b.repatch.as_deref())?;
+        guest.install_apps(&b.apps)?;
         if let Some(root) = b.addons.as_deref() {
             guest.mount_addons(root)?;
         }
@@ -3219,6 +3322,13 @@ impl ApplicationHandler for RetailApp {
                     && let Err(e) = self.follow_exec(&path)
                 {
                     eprintln!("error: booting the exec'd {path}: {e}");
+                    event_loop.exit();
+                    return;
+                }
+                if let Some(l) = self.session.guest.take_launch()
+                    && let Err(e) = self.follow_launch(&l.title_id)
+                {
+                    eprintln!("error: booting the launched {}: {e}", l.title_id);
                     event_loop.exit();
                     return;
                 }

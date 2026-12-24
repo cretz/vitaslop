@@ -32,11 +32,11 @@ const SCE_SYSTEM_PARAM_ID_ENTER_BUTTON: u32 = 2;
 const SCE_SYSTEM_PARAM_ID_USERNAME: u32 = 3;
 /// Language: English (US) - a neutral Western default. The title id is a North
 /// American release; the old blanket-0 reported `LANG = Japanese` (enum value 0).
-const SCE_SYSTEM_PARAM_LANG_ENGLISH_US: u32 = 1;
+pub(super) const SCE_SYSTEM_PARAM_LANG_ENGLISH_US: u32 = 1;
 /// Enter-button assignment: Cross. The Western "enter" is Cross (enum: Circle = 0,
 /// Cross = 1); blanket-0 reported Circle, the Japanese assignment, which can swap a
 /// title's confirm/cancel in any button-navigable menu.
-const SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS: u32 = 1;
+pub(super) const SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS: u32 = 1;
 
 /// int sceAppUtilSystemParamGetInt(SceAppUtilSystemParamId id, SceInt32 *value)
 /// Report a faithful default for each queried system parameter, written through
@@ -67,7 +67,7 @@ pub(super) fn apputil_system_param_get_int(
 /// console there is no signed-in account; a short ASCII name keeps any title that
 /// stamps the player's name into a save or HUD on its normal path (an empty string
 /// can trip a "no name set" branch on some titles).
-const DEFAULT_USERNAME: &[u8] = b"Player";
+pub(super) const DEFAULT_USERNAME: &[u8] = b"Player";
 
 /// int sceAppUtilSystemParamGetString(SceUInt32 id, SceChar8 *buf, SceSize bufSize)
 /// Write a NUL-terminated system-parameter string into the caller's buffer. The only
@@ -4057,7 +4057,7 @@ mod rtc_call_tests {
 const NET_MAC_ADDRESS: [u8; 6] = [0x02, 0x76, 0x69, 0x74, 0x61, 0x73];
 
 /// `SCE_NET_EINVAL` - a null address to write into.
-const SCE_NET_ERROR_EINVAL: u32 = 0x8041_0116;
+pub(super) const SCE_NET_ERROR_EINVAL: u32 = 0x8041_0116;
 
 /// int sceNetGetMacAddress(SceNetEtherAddr *addr, int flags)
 ///

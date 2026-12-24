@@ -20,7 +20,7 @@ use yaxpeax_arm::armv7::{
 use crate::Error;
 use crate::ir::{
     Block, BinOp, ElemLane, FBinOp, FlagMask, Func, MemSize, NeonBin, NeonReg, NeonStmt, NeonType,
-    ParallelKind, ParallelLanes, ParallelOp, Stmt, Term, Value, VfpOp, VfpReg,
+    ParallelKind, ParallelLanes, ParallelOp, Stmt, Term, Value, VfpOp, VfpReg, MulLongAcc,
 };
 
 /// What lowering records for a flag statement's observable set.
@@ -3543,7 +3543,7 @@ fn lower_effects(inst: &Instruction, addr: u32, in_it: bool) -> Result<Vec<Stmt>
         }
         // umull/smull rdlo, rdhi, rn, rm: {rdhi:rdlo} = rn * rm (64-bit). The S form sets
         // N from bit 63 and Z from all 64 bits, C and V unchanged - see `long_nz`.
-        UMULL | SMULL | UMLAL | SMLAL => {
+        UMULL | SMULL | UMLAL | SMLAL | UMAAL => {
             let rdlo = regnum(&ops[0]).ok_or_else(err)?;
             let rdhi = regnum(&ops[1]).ok_or_else(err)?;
             let rn = operand_value(&ops[2], pc_const).ok_or_else(err)?;
@@ -3554,7 +3554,11 @@ fn lower_effects(inst: &Instruction, addr: u32, in_it: bool) -> Result<Vec<Stmt>
                 rn,
                 rm,
                 signed: matches!(inst.opcode, SMULL | SMLAL),
-                accumulate: matches!(inst.opcode, UMLAL | SMLAL),
+                accumulate: match inst.opcode {
+                    UMLAL | SMLAL => MulLongAcc::Pair,
+                    UMAAL => MulLongAcc::Words,
+                    _ => MulLongAcc::None,
+                },
             });
             if sets_flags {
                 out.push(Stmt::FlagsLogic { value: long_nz(rdlo, rdhi), carry: None, live: ALL_FLAGS });
@@ -3866,50 +3870,22 @@ fn lower_effects(inst: &Instruction, addr: u32, in_it: bool) -> Result<Vec<Stmt>
             let rd = regnum(&ops[0]).ok_or_else(err)?;
             let n = imm(&ops[1]).ok_or_else(err)?;
             let x = operand_value(&ops[2], pc_const).ok_or_else(err)?;
-            // `(a | (0 - a)) >> 31` - all ones iff `a` is nonzero.
-            let nonzero_mask = |a: Value| {
-                bin(
-                    BinOp::Asr,
-                    bin(BinOp::Or, a.clone(), bin(BinOp::Sub, Value::Imm(0), a)),
-                    Value::Imm(31),
-                )
-            };
-            let result = if inst.opcode == SSAT {
-                // n is 1..=32 for ssat; the range is [-(2^(n-1)), 2^(n-1) - 1].
-                let spare = 32u32.saturating_sub(n);
-                let max = if n >= 32 { i32::MAX as u32 } else { (1u32 << (n - 1)) - 1 };
-                // sign_extend_n(x): up to the top and arithmetically back down.
-                let sat = if spare == 0 {
-                    x.clone()
-                } else {
-                    bin(
-                        BinOp::Asr,
-                        bin(BinOp::Shl, x.clone(), Value::Imm(spare)),
-                        Value::Imm(spare),
-                    )
-                };
-                let over = nonzero_mask(bin(BinOp::Xor, sat, x.clone()));
-                let clamped = bin(BinOp::Xor, bin(BinOp::Asr, x.clone(), Value::Imm(31)), Value::Imm(max));
-                bin(
-                    BinOp::Or,
-                    bin(BinOp::And, x, Value::Not(Box::new(over.clone()))),
-                    bin(BinOp::And, clamped, over),
-                )
-            } else {
-                // n is 0..=31 for usat; the range is [0, 2^n - 1]. A negative source clamps
-                // to 0 and anything with a bit at or above n clamps to the maximum, so the
-                // two conditions are independent and are applied as two masks.
-                let max = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
-                let neg = bin(BinOp::Asr, x.clone(), Value::Imm(31));
-                let over = nonzero_mask(bin(BinOp::Lsr, x.clone(), Value::Imm(n.min(31))));
-                let picked = bin(
-                    BinOp::Or,
-                    bin(BinOp::And, x, Value::Not(Box::new(over.clone()))),
-                    bin(BinOp::And, Value::Imm(max), over),
-                );
-                bin(BinOp::And, picked, Value::Not(Box::new(neg)))
-            };
-            out.push(Stmt::SetReg(rd, result));
+            out.push(Stmt::SetReg(rd, clamp_to_bits(x, n, inst.opcode == SSAT)));
+        }
+        // `ssat16`/`usat16 Rd, #n, Rn`: the same clamp on each signed halfword.
+        SSAT16 | USAT16 => {
+            let rd = regnum(&ops[0]).ok_or_else(err)?;
+            let n = imm(&ops[1]).ok_or_else(err)?;
+            let rn = operand_value(&ops[2], pc_const).ok_or_else(err)?;
+            let signed = inst.opcode == SSAT16;
+            let lo = bin(BinOp::Asr, bin(BinOp::Shl, rn.clone(), Value::Imm(16)), Value::Imm(16));
+            let hi = bin(BinOp::Asr, rn, Value::Imm(16));
+            let value = bin(
+                BinOp::Or,
+                bin(BinOp::And, clamp_to_bits(lo, n, signed), Value::Imm(0xFFFF)),
+                bin(BinOp::Shl, clamp_to_bits(hi, n, signed), Value::Imm(16)),
+            );
+            out.push(Stmt::SetReg(rd, value));
         }
 
         UBFX | SBFX => {
@@ -4206,6 +4182,19 @@ fn lower_effects(inst: &Instruction, addr: u32, in_it: bool) -> Result<Vec<Stmt>
                 (Operand::SIMDReg(s), Operand::Reg(rt)) if s.size == SIMDSizeCode::S => {
                     out.push(Stmt::Vfp(VfpOp::CoreToScalar { s: s.num, rt: rt.number() }));
                 }
+                // Two consecutive singles <-> two core registers, first to first: `vmov Rt, Rt2,
+                // Sm, Sm1` and back. The second operand is what tells the way back from the
+                // single-to-single move below, whose first two operands look the same.
+                (Operand::Reg(rt), Operand::Reg(rt2)) if s_num(&ops[2]).is_some() => {
+                    let (s, s1) = (s_num(&ops[2]).ok_or_else(err)?, s_num(&ops[3]).ok_or_else(err)?);
+                    out.push(Stmt::Vfp(VfpOp::ScalarToCore { rt: rt.number(), s }));
+                    out.push(Stmt::Vfp(VfpOp::ScalarToCore { rt: rt2.number(), s: s1 }));
+                }
+                (Operand::SIMDReg(s), Operand::SIMDReg(s1)) if matches!(ops[2], Operand::Reg(_)) => {
+                    let (rt, rt2) = (regnum(&ops[2]).ok_or_else(err)?, regnum(&ops[3]).ok_or_else(err)?);
+                    out.push(Stmt::Vfp(VfpOp::CoreToScalar { s: s.num, rt }));
+                    out.push(Stmt::Vfp(VfpOp::CoreToScalar { s: s1.num, rt: rt2 }));
+                }
                 // Double -> core pair: `vmov Rt, Rt2, Dm` (D low half -> rt, high -> rt2).
                 (Operand::Reg(rt), Operand::Reg(rt2)) if d_num(&ops[2]).is_some() => {
                     let d = d_num(&ops[2]).ok_or_else(err)?;
@@ -4273,6 +4262,20 @@ fn lower_effects(inst: &Instruction, addr: u32, in_it: bool) -> Result<Vec<Stmt>
         // flags (set by vcmp, read back by vmrs), so writing rounding / flush-to-
         // zero / exception control is a no-op on the fixed-mode engine.
         VMSR => {}
+        // The fixed-point form carries its fractional bit count as a third operand.
+        VCVT { to, from, .. } if matches!(ops[2], Operand::Imm(_)) => {
+            use VfpType::{F32, F64, S16, S32};
+            let Operand::Imm(frac) = ops[2] else { return Err(err()) };
+            let to_fixed = matches!(from, F32 | F64);
+            let fixed = if to_fixed { to } else { from };
+            let reg = if is_double(&ops[0]) {
+                VfpReg::D(d_num(&ops[0]).ok_or_else(err)?)
+            } else {
+                VfpReg::S(s_num(&ops[0]).ok_or_else(err)?)
+            };
+            let bits = if matches!(fixed, S16 | VfpType::U16) { 16 } else { 32 };
+            out.push(Stmt::Vfp(VfpOp::CvtFixed { reg, to_fixed, signed: matches!(fixed, S16 | S32), bits, frac }));
+        }
         VCVT { to, from, .. } => {
             use VfpType::{F32, F64, S32, U32};
             match (to, from) {
@@ -4998,6 +5001,53 @@ fn elem_writeback(base: u8, bytes: u8, wback: bool, post: Option<u8>) -> Vec<Stm
     }
 }
 
+/// `x`, read as signed, clamped into an `n`-bit signed or unsigned range, without a branch.
+fn clamp_to_bits(x: Value, n: u32, signed: bool) -> Value {
+    // `(a | (0 - a)) >> 31` - all ones iff `a` is nonzero.
+    let nonzero_mask = |a: Value| {
+        bin(
+            BinOp::Asr,
+            bin(BinOp::Or, a.clone(), bin(BinOp::Sub, Value::Imm(0), a)),
+            Value::Imm(31),
+        )
+    };
+    if signed {
+        // n is 1..=32 for ssat; the range is [-(2^(n-1)), 2^(n-1) - 1].
+        let spare = 32u32.saturating_sub(n);
+        let max = if n >= 32 { i32::MAX as u32 } else { (1u32 << (n - 1)) - 1 };
+        // sign_extend_n(x): up to the top and arithmetically back down.
+        let sat = if spare == 0 {
+            x.clone()
+        } else {
+            bin(
+                BinOp::Asr,
+                bin(BinOp::Shl, x.clone(), Value::Imm(spare)),
+                Value::Imm(spare),
+            )
+        };
+        let over = nonzero_mask(bin(BinOp::Xor, sat, x.clone()));
+        let clamped = bin(BinOp::Xor, bin(BinOp::Asr, x.clone(), Value::Imm(31)), Value::Imm(max));
+        bin(
+            BinOp::Or,
+            bin(BinOp::And, x, Value::Not(Box::new(over.clone()))),
+            bin(BinOp::And, clamped, over),
+        )
+    } else {
+        // n is 0..=31 for usat; the range is [0, 2^n - 1]. A negative source clamps
+        // to 0 and anything with a bit at or above n clamps to the maximum, so the
+        // two conditions are independent and are applied as two masks.
+        let max = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
+        let neg = bin(BinOp::Asr, x.clone(), Value::Imm(31));
+        let over = nonzero_mask(bin(BinOp::Lsr, x.clone(), Value::Imm(n.min(31))));
+        let picked = bin(
+            BinOp::Or,
+            bin(BinOp::And, x, Value::Not(Box::new(over.clone()))),
+            bin(BinOp::And, Value::Imm(max), over),
+        );
+        bin(BinOp::And, picked, Value::Not(Box::new(neg)))
+    }
+}
+
 /// The `[Rn]{!}` / `[Rn], Rm` addressing of a vld1/vst1 as
 /// `(base, writeback, post-index register)`.
 fn simd_deref(inst: &Instruction) -> Option<(u8, bool, Option<u8>)> {
@@ -5094,6 +5144,23 @@ fn lower_neon(op: NeonOp, dt: SIMDDataType, ops: &[Operand]) -> Option<NeonStmt>
             Some((src, lane)) => NeonStmt::WideMulScalar { acc: true, sub: true, ty, dst: r(0)?, a: r(1)?, src, lane },
             None => NeonStmt::WideMul { acc: true, sub: true, ty, dst: r(0)?, a: r(1)?, b: r(2)? },
         },
+        VABA => NeonStmt::AbdAcc { ty, dst: r(0)?, a: r(1)?, b: r(2)? },
+        VQDMULH | VQRDMULH => {
+            let (b, lane) = match scalar_lane(&ops[2]) {
+                Some((src, lane)) => (NeonReg::D(src), Some(lane)),
+                None => (r(2)?, None),
+            };
+            NeonStmt::MulHigh { round: op == VQRDMULH, bits: ty.bits, dst: r(0)?, a: r(1)?, b, lane }
+        }
+        // `dt` names the wide SOURCE element, as for VMOVN.
+        VADDHN | VRADDHN | VSUBHN | VRSUBHN => NeonStmt::HighNarrow {
+            sub: matches!(op, VSUBHN | VRSUBHN),
+            round: matches!(op, VRADDHN | VRSUBHN),
+            esize: ty.bits / 2,
+            dst: r(0)?,
+            a: r(1)?,
+            b: r(2)?,
+        },
         VABDL => NeonStmt::WideAbd { acc: false, ty, dst: r(0)?, a: r(1)?, b: r(2)? },
         VABAL => NeonStmt::WideAbd { acc: true, ty, dst: r(0)?, a: r(1)?, b: r(2)? },
         VPADDL => NeonStmt::PairLong { acc: false, ty, dst: r(0)?, a: r(1)? },
@@ -5118,6 +5185,12 @@ fn lower_neon(op: NeonOp, dt: SIMDDataType, ops: &[Operand]) -> Option<NeonStmt>
             }
         }
         VAND => NeonStmt::Bitwise { op: crate::ir::NeonBitwise::And, dst: r(0)?, a: r(1)?, b: r(2)? },
+        // `vorr`/`vbic` with an immediate: in place, one value for every element.
+        VORR | VBIC if matches!(ops[1], Operand::Imm(_)) => {
+            let Operand::Imm(v) = ops[1] else { return None };
+            let word = if ty.bits == 16 { (v & 0xffff) | (v << 16) } else { v } as u64;
+            NeonStmt::BitwiseImm { clear: op == VBIC, dst: r(0)?, val: word | (word << 32) }
+        }
         VORR => NeonStmt::Bitwise { op: crate::ir::NeonBitwise::Or, dst: r(0)?, a: r(1)?, b: r(2)? },
         VEOR => NeonStmt::Bitwise { op: crate::ir::NeonBitwise::Xor, dst: r(0)?, a: r(1)?, b: r(2)? },
         VBIC => NeonStmt::Bitwise { op: crate::ir::NeonBitwise::Bic, dst: r(0)?, a: r(1)?, b: r(2)? },
@@ -5129,9 +5202,16 @@ fn lower_neon(op: NeonOp, dt: SIMDDataType, ops: &[Operand]) -> Option<NeonStmt>
         // and a per-lane variable shift (`vshl Qd, Qm, Qn`, the three-registers form). The register
         // form has a register third operand rather than an immediate.
         VSHL if !matches!(ops[2], Operand::Imm(_)) => {
-            NeonStmt::ShiftReg { sat: false, ty, dst: r(0)?, src: r(1)?, amt: r(2)? }
+            NeonStmt::ShiftReg { sat: false, round: false, ty, dst: r(0)?, src: r(1)?, amt: r(2)? }
         }
-        VQSHL => NeonStmt::ShiftReg { sat: true, ty, dst: r(0)?, src: r(1)?, amt: r(2)? },
+        VQSHL | VRSHL | VQRSHL => NeonStmt::ShiftReg {
+            sat: op != VRSHL,
+            round: op != VQSHL,
+            ty,
+            dst: r(0)?,
+            src: r(1)?,
+            amt: r(2)?,
+        },
         VSHR | VSRA | VSHL | VSLI | VSRI | VRSHR | VRSRA => {
             use crate::ir::NeonShift;
             let sop = match op {
@@ -5296,9 +5376,8 @@ fn scalar_lane(op: &Operand) -> Option<(u8, u8)> {
 }
 
 /// Whether the emitter has a wasm-SIMD sequence for this NEON statement. A few width
-/// combinations have no direct wasm primitive (no `i8x16.mul`, no 64-bit lanewise
-/// min/max, no 32->64 pairwise widen); those are reported as `Unsupported` at lift
-/// rather than reached at emit. gcc's auto-vectorizer does not emit them.
+/// combinations have no direct wasm primitive (no 64-bit lanewise min/max or saturating
+/// shift); those are reported as `Unsupported` at lift rather than reached at emit.
 fn neon_emittable(s: &NeonStmt) -> bool {
     // wasm SIMD has lanewise float arithmetic only for f32x4 and f64x2; NEON's F16
     // vector float has no wasm primitive. Integer widths are checked per op below.
@@ -5308,8 +5387,7 @@ fn neon_emittable(s: &NeonStmt) -> bool {
         }
     match s {
         NeonStmt::Bin { op, ty, .. } => match op {
-            // wasm has no `i8x16.mul` (but f32x4.mul is fine).
-            NeonBin::Mul => ty.float || ty.bits != 8,
+            NeonBin::Mul => true,
             // float min/max map straight to f32x4.min/max; wasm has no 64-bit
             // lanewise integer min/max.
             NeonBin::Max | NeonBin::Min => ty.float || ty.bits != 64,
@@ -5336,14 +5414,14 @@ fn neon_emittable(s: &NeonStmt) -> bool {
                 ty.bits != 64
             }
         }
-        NeonStmt::MulAcc { ty, .. } => ty.float || ty.bits != 8,
         // by-scalar multiply is decoded only for 16/32-bit elements (f32 or integer), all of which
         // have a wasm lane-multiply; the 8-bit form does not exist in this encoding class.
         NeonStmt::MulScalar { ty, .. } => ty.float || ty.bits != 8,
         // The same lane extract as `MulScalar`, then `extmul_low`: 16- and 32-bit sources only.
         NeonStmt::WideMulScalar { ty, .. } => !ty.float && (ty.bits == 16 || ty.bits == 32),
-        // `extadd_pairwise` widens only 8->16 and 16->32.
-        NeonStmt::PairLong { ty, .. } => ty.bits == 8 || ty.bits == 16,
+        // There is no 128-bit element to widen a 64-bit one into.
+        NeonStmt::PairLong { ty, .. } => ty.bits != 64,
+        NeonStmt::AbdAcc { ty, .. } => ty.bits != 64,
         // The saturating abs/negate need a lanewise compare and negate, which wasm has for
         // 8/16/32-bit lanes; the encoding does not produce a 64-bit element anyway.
         NeonStmt::SatAbsNeg { ty, .. } => ty.bits != 64,
@@ -5382,9 +5460,9 @@ fn neon_emittable(s: &NeonStmt) -> bool {
                 ty.bits != 64
             }
         }
-        // Per-lane variable shift is emitted lane-by-lane (over i64 for the 64-bit form - see
-        // `emit_shift_reg_64`). The saturating VQSHL lifts as unsupported.
-        NeonStmt::ShiftReg { sat, .. } => !sat,
+        // Per-lane variable shift is emitted lane-by-lane, over i64. The saturating and rounding
+        // forms of a 64-bit lane need more than 64 bits on the way and are not built.
+        NeonStmt::ShiftReg { sat, round, ty, .. } => ty.bits != 64 || !(*sat || *round),
         // The decoder gives no 64-bit element for vclz/vcls; refuse one rather than guess.
         NeonStmt::CountLeading { bits, .. } => *bits != 64,
         _ => true,

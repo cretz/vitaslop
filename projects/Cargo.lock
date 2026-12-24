@@ -5511,7 +5511,7 @@ dependencies = [
 [[package]]
 name = "yaxpeax-arm"
 version = "0.4.0"
-source = "git+https://github.com/cretz/yaxpeax-arm?rev=1f09ab41aba2c1991d4c6024c23d80160d71eb8e#1f09ab41aba2c1991d4c6024c23d80160d71eb8e"
+source = "git+https://github.com/cretz/yaxpeax-arm?rev=c242bdbffd74ccd2cbbda41949fecc227504ff2a#c242bdbffd74ccd2cbbda41949fecc227504ff2a"
 dependencies = [
  "bitvec",
  "yaxpeax-arch",

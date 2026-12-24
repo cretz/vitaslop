@@ -218,6 +218,18 @@ pub enum NeonStmt {
     /// Widening absolute difference[-accumulate]: `dst(Q) = [dst +] |widen(a) - widen(b)|`
     /// (`vabdl`/`vabal`). `acc` enables the accumulate. `ty` is the narrow element.
     WideAbd { acc: bool, ty: NeonType, dst: NeonReg, a: NeonReg, b: NeonReg },
+    /// Absolute difference and accumulate (`vaba`): `dst = dst + |a - b|`, wrapping.
+    AbdAcc { ty: NeonType, dst: NeonReg, a: NeonReg, b: NeonReg },
+    /// Saturating doubling multiply returning the high half (`vqdmulh`, and `vqrdmulh` with
+    /// `round`): `dst = sat((2 * a * b [+ half]) >> bits)` over signed 16- or 32-bit lanes. With a
+    /// `lane`, `b` is a doubleword and that one element of it is every lane's second factor.
+    MulHigh { round: bool, bits: u8, dst: NeonReg, a: NeonReg, b: NeonReg, lane: Option<u8> },
+    /// Add or subtract, keeping the high half (`vaddhn`/`vsubhn`, and `vraddhn`/`vrsubhn` with
+    /// `round`): each `2*esize`-bit lane of `a +- b` gives its top `esize` bits to the `D` result.
+    HighNarrow { sub: bool, round: bool, esize: u8, dst: NeonReg, a: NeonReg, b: NeonReg },
+    /// Bitwise OR or clear with an immediate, in place (`vorr`/`vbic #imm`): `val` is the pattern
+    /// of one doubleword.
+    BitwiseImm { clear: bool, dst: NeonReg, val: u64 },
     /// Pairwise-add-long[-accumulate]: `dst = [dst +] pairwise_widen_add(a)`
     /// (`vpaddl`/`vpadal`). `acc` enables the accumulate. `ty` is the narrow element.
     PairLong { acc: bool, ty: NeonType, dst: NeonReg, a: NeonReg },
@@ -279,7 +291,8 @@ pub enum NeonStmt {
     /// Shift-left by a signed per-lane amount, register form (`vshl`/`vqshl`): each
     /// `ty.bits`-bit lane of `src` is shifted by the signed low byte of the matching
     /// lane of `amt` (negative shifts right; `vshl` truncates, `vqshl` saturates).
-    ShiftReg { sat: bool, ty: NeonType, dst: NeonReg, src: NeonReg, amt: NeonReg },
+    /// `round` (`vrshl`/`vqrshl`) adds half of the last bit a right shift discards.
+    ShiftReg { sat: bool, round: bool, ty: NeonType, dst: NeonReg, src: NeonReg, amt: NeonReg },
     /// Bitwise test (`vtst`): each `ty.bits`-bit lane of `dst` is all-ones when
     /// `a AND b` is nonzero in that lane, and zero otherwise.
     Test { ty: NeonType, dst: NeonReg, a: NeonReg, b: NeonReg },
@@ -354,6 +367,18 @@ pub enum NeonStmt {
     /// lane `lane`, leaving the rest of `d` intact; a broadcast load replicates the
     /// read element across every lane; a lane store writes one lane's bits out.
     ElemMem { d: u8, esize: u8, lane: ElemLane, addr: Value, load: bool },
+}
+
+/// What a [`Stmt::MulLong`] adds to its product.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MulLongAcc {
+    /// Nothing (`umull`/`smull`).
+    None,
+    /// The one 64-bit value `rdhi:rdlo` (`umlal`/`smlal`).
+    Pair,
+    /// `rdlo` and `rdhi` as two separate 32-bit values (`umaal`) - the step of a multi-word
+    /// multiply that takes the running word and the carry in and cannot overflow.
+    Words,
 }
 
 /// Which lane(s) a [`NeonStmt::ElemMem`] transfer touches.
@@ -514,6 +539,11 @@ pub enum VfpOp {
     Cmp64 { rn: u8, rm: Option<u8> },
     /// Convert a 32-bit integer in S`s` to f64 in D`d` (vcvt.f64.s32/u32).
     CvtF64FromInt { d: u8, s: u8, signed: bool },
+    /// `vcvt` between floating-point and FIXED-POINT, in place in `reg` (whose width is the
+    /// floating-point width). `bits` (16 or 32) is the fixed-point width and `frac` how many of
+    /// its bits are the fraction. Toward fixed-point it rounds to zero and saturates, and the
+    /// result is extended to the whole register.
+    CvtFixed { reg: VfpReg, to_fixed: bool, signed: bool, bits: u8, frac: u32 },
     /// Convert f64 in D`d` to a 32-bit integer in S`s`, round toward zero,
     /// saturating (vcvt.s32/u32.f64).
     CvtIntFromF64 { s: u8, d: u8, signed: bool },
@@ -592,8 +622,8 @@ pub enum Stmt {
     /// (ARM `umull`/`smull`). The two 32-bit operands are extended to 64 bits
     /// (per `signed`), multiplied, and the product's low/high halves written to
     /// `rdlo`/`rdhi`.
-    /// `accumulate` adds the 64-bit `rdhi:rdlo` already in the registers (`smlal`/`umlal`).
-    MulLong { rdlo: u8, rdhi: u8, rn: Value, rm: Value, signed: bool, accumulate: bool },
+    /// `accumulate` is what the destination registers already hold and the product adds.
+    MulLong { rdlo: u8, rdhi: u8, rn: Value, rm: Value, signed: bool, accumulate: MulLongAcc },
     /// The HIGH word of a signed 64-bit product (ARM `smmul`/`smmla`/`smmls`):
     /// `rd = ((ra << 32) +/- rn * rm + (round ? 0x8000_0000 : 0)) >> 32`, where `ra` is
     /// absent for `smmul` and `sub` selects `smmls`. `round` is the `R` form.

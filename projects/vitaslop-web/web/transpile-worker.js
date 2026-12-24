@@ -101,6 +101,7 @@ self.onmessage = async (e) => {
           mirrorOff: m.mirrorOff,
           dirtyOff: m.dirtyOff,
           runtimeOff: m.runtimeOff,
+          launcher: m.launcher,
           readyMs,
           split: `transpile cache HIT: key+read ${Math.round(tRead - tKey)} ms, browser wasm compile ${Math.round(tComp - tRead)} ms, wasm ${Math.round(hit.wasm.length / 1024)} KB`,
         };
@@ -157,6 +158,7 @@ self.onmessage = async (e) => {
           mirrorOff: built.mirrorOff,
           dirtyOff: built.dirtyOff,
           runtimeOff: built.runtimeOff,
+          launcher: built.launcher,
           funcAddrs: Array.from(built.funcAddrs),
         }, variant);
         built.split = `transpile cache MISS (${invalidated}), stored in ${Math.round(performance.now() - tStore)} ms; ${built.split}`;

@@ -4823,7 +4823,15 @@ fn emit_stmt_inner(
             emit_value(f, rm, base);
             extend(f);
             f.instruction(&W::I64Mul);
-            if *accumulate {
+            if *accumulate == crate::ir::MulLongAcc::Words {
+                // + rdlo + rdhi (`umaal`), read before either is written.
+                for r in [rdlo, rdhi] {
+                    f.instruction(&W::GlobalGet(abi::reg_global(*r as usize)));
+                    f.instruction(&W::I64ExtendI32U);
+                    f.instruction(&W::I64Add);
+                }
+            }
+            if *accumulate == crate::ir::MulLongAcc::Pair {
                 // + the 64-bit value already in rdhi:rdlo (`smlal`/`umlal`), read before
                 // either half is written.
                 f.instruction(&W::GlobalGet(abi::reg_global(*rdhi as usize)));
@@ -5578,12 +5586,14 @@ fn count_neon_regs(s: &crate::ir::NeonStmt, q: &mut [u32; 8], d: &mut [u32; 8]) 
         | CmpAbs { dst, a, b, .. }
         | PairMinMax { dst, a, b, .. }
         | Test { dst, a, b, .. }
+        | MulHigh { dst, a, b, .. }
+        | HighNarrow { dst, a, b, .. }
         | Bitwise { dst, a, b, .. } => {
             reg(dst);
             reg(a);
             reg(b);
         }
-        MulAcc { dst, a, b, .. } | WideMul { dst, a, b, .. } => {
+        MulAcc { dst, a, b, .. } | WideMul { dst, a, b, .. } | AbdAcc { dst, a, b, .. } => {
             reg(dst);
             reg(dst);
             reg(a);
@@ -5631,6 +5641,10 @@ fn count_neon_regs(s: &crate::ir::NeonStmt, q: &mut [u32; 8], d: &mut [u32; 8]) 
             reg(a);
             reg(b);
             reg(b);
+        }
+        BitwiseImm { dst, .. } => {
+            reg(dst);
+            reg(dst);
         }
         MovImm { dst, .. } | DupCore { dst, .. } | MovImm64 { dst, .. } => reg(dst),
         DupLane { dst, src, .. } => {
@@ -6001,6 +6015,82 @@ fn emit_vfp(f: &mut Body, op: &crate::ir::VfpOp) {
             set_d_bits(f, *rd);
         }
         Cmp64 { rn, rm } => emit_vfp_cmp64(f, *rn, *rm),
+        CvtFixed { reg, to_fixed, signed, bits, frac } => {
+            use crate::ir::VfpReg::{D, S};
+            // A power of two scales exactly in either width, so the one rounding is the
+            // conversion's own, as on the device.
+            let scale = if *to_fixed { (*frac as f64).exp2() } else { (-(*frac as f64)).exp2() };
+            if *to_fixed {
+                match reg {
+                    S(n) => {
+                        get_s_f32(f, *n);
+                        f.instruction(&W::F32Const((scale as f32).into()));
+                        f.instruction(&W::F32Mul);
+                        f.instruction(if *signed { &W::I32TruncSatF32S } else { &W::I32TruncSatF32U });
+                    }
+                    D(n) => {
+                        get_d_f64(f, *n);
+                        f.instruction(&W::F64Const(scale.into()));
+                        f.instruction(&W::F64Mul);
+                        f.instruction(if *signed { &W::I32TruncSatF64S } else { &W::I32TruncSatF64U });
+                    }
+                }
+                if *bits == 16 {
+                    // Clamp the 32-bit result into the 16-bit range: `min` then `max`.
+                    let (lo, hi) = if *signed { (-0x8000, 0x7fff) } else { (0, 0xffff) };
+                    let (lt, gt) = if *signed { (W::I32LtS, W::I32GtS) } else { (W::I32LtU, W::I32GtU) };
+                    for (bound, keep) in [(hi, lt), (lo, gt)] {
+                        f.instruction(&W::LocalTee(L_T0));
+                        f.instruction(&W::I32Const(bound));
+                        f.instruction(&W::LocalGet(L_T0));
+                        f.instruction(&W::I32Const(bound));
+                        f.instruction(&keep);
+                        f.instruction(&W::Select);
+                    }
+                }
+                match reg {
+                    S(n) => {
+                        f.instruction(&W::GlobalSet(abi::vfp_s_global(*n)));
+                    }
+                    D(n) => {
+                        f.instruction(if *signed { &W::I64ExtendI32S } else { &W::I64ExtendI32U });
+                        set_d_bits(f, *n);
+                    }
+                }
+                return;
+            }
+            match reg {
+                S(n) => {
+                    f.instruction(&W::GlobalGet(abi::vfp_s_global(*n)));
+                }
+                D(n) => {
+                    get_d_bits(f, *n);
+                    f.instruction(&W::I32WrapI64);
+                }
+            }
+            if *bits == 16 {
+                if *signed {
+                    f.instruction(&W::I32Extend16S);
+                } else {
+                    f.instruction(&W::I32Const(0xffff));
+                    f.instruction(&W::I32And);
+                }
+            }
+            match reg {
+                S(n) => {
+                    f.instruction(if *signed { &W::F32ConvertI32S } else { &W::F32ConvertI32U });
+                    f.instruction(&W::F32Const((scale as f32).into()));
+                    f.instruction(&W::F32Mul);
+                    set_s_f32(f, *n);
+                }
+                D(n) => {
+                    f.instruction(if *signed { &W::F64ConvertI32S } else { &W::F64ConvertI32U });
+                    f.instruction(&W::F64Const(scale.into()));
+                    f.instruction(&W::F64Mul);
+                    set_d_f64(f, *n);
+                }
+            }
+        }
         CvtF64FromInt { d, s, signed } => {
             f.instruction(&W::GlobalGet(abi::vfp_s_global(*s)));
             f.instruction(if *signed { &W::F64ConvertI32S } else { &W::F64ConvertI32U });
@@ -6348,6 +6438,210 @@ fn emit_shift_reg_64(
     }
     f.instruction(&W::LocalGet(L_V128C));
     neon_set(f, dst);
+}
+
+/// The lane extract (sign- or zero-extending) and replace for `bits`-wide elements, 8 to 32.
+fn lane_ops(bits: u8, signed: bool, k: u8) -> (W<'static>, W<'static>) {
+    match (bits, signed) {
+        (8, true) => (W::I8x16ExtractLaneS(k), W::I8x16ReplaceLane(k)),
+        (8, false) => (W::I8x16ExtractLaneU(k), W::I8x16ReplaceLane(k)),
+        (16, true) => (W::I16x8ExtractLaneS(k), W::I16x8ReplaceLane(k)),
+        (16, false) => (W::I16x8ExtractLaneU(k), W::I16x8ReplaceLane(k)),
+        _ => (W::I32x4ExtractLane(k), W::I32x4ReplaceLane(k)),
+    }
+}
+
+/// Clamp the i64 in `L_D64` into the range of a `bits`-wide element, in place.
+fn emit_clamp_d64(f: &mut Body, bits: u8, signed: bool) {
+    let (lo, hi) = if signed {
+        (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
+    } else {
+        (0, (1i64 << bits) - 1)
+    };
+    // `select` keeps the bound when the value is past it. Unsigned has no low side to clamp.
+    let sides = [(hi, if signed { W::I64GtS } else { W::I64GtU }), (lo, W::I64LtS)];
+    for (bound, past) in sides.iter().take(if signed { 2 } else { 1 }) {
+        f.instruction(&W::I64Const(*bound));
+        f.instruction(&W::LocalGet(L_D64));
+        f.instruction(&W::LocalGet(L_D64));
+        f.instruction(&W::I64Const(*bound));
+        f.instruction(past);
+        f.instruction(&W::Select);
+        f.instruction(&W::LocalSet(L_D64));
+    }
+}
+
+/// `vqshl`/`vrshl`/`vqrshl` by register, elements of 8 to 32 bits: each lane of `src` shifted by
+/// the signed low byte of the matching `amt` lane, saturating on the way up (`sat`) and rounding
+/// on the way down (`round`).
+///
+/// Per lane over `i64`, which holds every intermediate exactly once the amount is limited: a
+/// left shift past 32 of a value that fits in 32 bits has already lost (or saturated) everything
+/// a shift of 32 does, and a right shift past 40 leaves what a shift of 40 leaves.
+fn emit_shift_reg_round_sat(
+    f: &mut Body,
+    sat: bool,
+    round: bool,
+    ty: crate::ir::NeonType,
+    dst: crate::ir::NeonReg,
+    src: crate::ir::NeonReg,
+    amt: crate::ir::NeonReg,
+) {
+    neon_get(f, src);
+    f.instruction(&W::LocalSet(L_V128A));
+    neon_get(f, amt);
+    f.instruction(&W::LocalSet(L_V128B));
+    f.instruction(&W::LocalGet(L_V128A));
+    f.instruction(&W::LocalSet(L_V128C)); // result accumulator, lanes overwritten below
+    let lanes = if matches!(dst, crate::ir::NeonReg::D(_)) { 64 } else { 128 } / ty.bits;
+    for k in 0..lanes {
+        let (extract, replace) = lane_ops(ty.bits, ty.signed, k);
+        f.instruction(&W::LocalGet(L_V128B));
+        f.instruction(&lane_ops(ty.bits, false, k).0);
+        f.instruction(&W::I32Extend8S);
+        f.instruction(&W::LocalSet(L_T0)); // s
+        f.instruction(&W::LocalGet(L_V128A));
+        f.instruction(&extract);
+        f.instruction(&if ty.signed { W::I64ExtendI32S } else { W::I64ExtendI32U });
+        f.instruction(&W::LocalSet(L_D64)); // x
+        f.instruction(&W::LocalGet(L_T0));
+        f.instruction(&W::I32Const(0));
+        f.instruction(&W::I32GeS);
+        f.instruction(&W::If(BlockType::Empty));
+        {
+            // x << min(s, 32)
+            f.instruction(&W::LocalGet(L_D64));
+            f.instruction(&W::LocalGet(L_T0));
+            f.instruction(&W::I32Const(32));
+            f.instruction(&W::LocalGet(L_T0));
+            f.instruction(&W::I32Const(32));
+            f.instruction(&W::I32LtS);
+            f.instruction(&W::Select);
+            f.instruction(&W::I64ExtendI32U);
+            f.instruction(&W::I64Shl);
+            f.instruction(&W::LocalSet(L_D64));
+            if sat {
+                emit_clamp_d64(f, ty.bits, ty.signed);
+            }
+        }
+        f.instruction(&W::Else);
+        {
+            // r = min(-s, 40); (x + (round ? 1 << (r - 1) : 0)) >> r
+            f.instruction(&W::I32Const(0));
+            f.instruction(&W::LocalGet(L_T0));
+            f.instruction(&W::I32Sub);
+            f.instruction(&W::LocalTee(L_T0));
+            f.instruction(&W::I32Const(40));
+            f.instruction(&W::LocalGet(L_T0));
+            f.instruction(&W::I32Const(40));
+            f.instruction(&W::I32LtS);
+            f.instruction(&W::Select);
+            f.instruction(&W::LocalSet(L_T0));
+            f.instruction(&W::LocalGet(L_D64));
+            if round {
+                f.instruction(&W::I64Const(1));
+                f.instruction(&W::LocalGet(L_T0));
+                f.instruction(&W::I32Const(1));
+                f.instruction(&W::I32Sub);
+                f.instruction(&W::I64ExtendI32U);
+                f.instruction(&W::I64Shl);
+                f.instruction(&W::I64Add);
+            }
+            f.instruction(&W::LocalGet(L_T0));
+            f.instruction(&W::I64ExtendI32U);
+            f.instruction(&if ty.signed { W::I64ShrS } else { W::I64ShrU });
+            f.instruction(&W::LocalSet(L_D64));
+        }
+        f.instruction(&W::End);
+        f.instruction(&W::LocalGet(L_V128C));
+        f.instruction(&W::LocalGet(L_D64));
+        f.instruction(&W::I32WrapI64);
+        f.instruction(&replace);
+        f.instruction(&W::LocalSet(L_V128C));
+    }
+    f.instruction(&W::LocalGet(L_V128C));
+    neon_set(f, dst);
+}
+
+/// `vqdmulh`/`vqrdmulh`: see [`crate::ir::NeonStmt::MulHigh`].
+fn emit_mul_high(
+    f: &mut Body,
+    round: bool,
+    bits: u8,
+    dst: crate::ir::NeonReg,
+    a: crate::ir::NeonReg,
+    b: crate::ir::NeonReg,
+    lane: Option<u8>,
+) {
+    neon_get(f, a);
+    f.instruction(&W::LocalSet(L_V128A));
+    neon_get(f, b);
+    if let Some(l) = lane {
+        f.instruction(&lane_ops(bits, false, l).0);
+        f.instruction(&if bits == 16 { W::I16x8Splat } else { W::I32x4Splat });
+    }
+    f.instruction(&W::LocalSet(L_V128B));
+    if bits == 16 {
+        if round {
+            // Exactly this operation: `(a * b + 0x4000) >> 15`, saturated.
+            f.instruction(&W::LocalGet(L_V128A));
+            f.instruction(&W::LocalGet(L_V128B));
+            f.instruction(&W::I16x8Q15MulrSatS);
+        } else {
+            for widen in [W::I32x4ExtMulLowI16x8S, W::I32x4ExtMulHighI16x8S] {
+                f.instruction(&W::LocalGet(L_V128A));
+                f.instruction(&W::LocalGet(L_V128B));
+                f.instruction(&widen);
+                f.instruction(&W::I32Const(15));
+                f.instruction(&W::I32x4ShrS);
+            }
+            f.instruction(&W::I16x8NarrowI32x4S);
+        }
+        neon_set(f, dst);
+        return;
+    }
+    // 32-bit lanes through i64, where the product is exact: `(a * b [+ 2^30]) >> 31`, clamped.
+    f.instruction(&W::LocalGet(L_V128A));
+    f.instruction(&W::LocalSet(L_V128C));
+    let lanes = if matches!(dst, crate::ir::NeonReg::D(_)) { 2 } else { 4 };
+    for k in 0..lanes {
+        for v in [L_V128A, L_V128B] {
+            f.instruction(&W::LocalGet(v));
+            f.instruction(&W::I32x4ExtractLane(k));
+            f.instruction(&W::I64ExtendI32S);
+        }
+        f.instruction(&W::I64Mul);
+        if round {
+            f.instruction(&W::I64Const(1 << 30));
+            f.instruction(&W::I64Add);
+        }
+        f.instruction(&W::I64Const(31));
+        f.instruction(&W::I64ShrS);
+        f.instruction(&W::LocalSet(L_D64));
+        emit_clamp_d64(f, 32, true);
+        f.instruction(&W::LocalGet(L_V128C));
+        f.instruction(&W::LocalGet(L_D64));
+        f.instruction(&W::I32WrapI64);
+        f.instruction(&W::I32x4ReplaceLane(k));
+        f.instruction(&W::LocalSet(L_V128C));
+    }
+    f.instruction(&W::LocalGet(L_V128C));
+    neon_set(f, dst);
+}
+
+/// Push the lanewise product of two `i8` vectors, which wasm has no instruction for: multiply
+/// into 16-bit lanes and keep each low byte.
+fn emit_mul_i8(f: &mut Body, a: crate::ir::NeonReg, b: crate::ir::NeonReg) {
+    neon_get(f, a);
+    f.instruction(&W::LocalSet(L_V128A));
+    neon_get(f, b);
+    f.instruction(&W::LocalSet(L_V128B));
+    for widen in [W::I16x8ExtMulLowI8x16U, W::I16x8ExtMulHighI8x16U] {
+        f.instruction(&W::LocalGet(L_V128A));
+        f.instruction(&W::LocalGet(L_V128B));
+        f.instruction(&widen);
+    }
+    f.instruction(&W::I8x16Shuffle([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]));
 }
 
 fn neon_get(f: &mut Body, reg: crate::ir::NeonReg) {
@@ -6891,6 +7185,10 @@ fn emit_neon(f: &mut Body, op: &crate::ir::NeonStmt, base: u32, func_addr: u32) 
         Bin { op: bop, ty, dst, a, b } => {
             use crate::ir::NeonBin::*;
             match bop {
+                Mul if ty.bits == 8 => {
+                    emit_mul_i8(f, *a, *b);
+                    neon_set(f, *dst);
+                }
                 Add | Sub | Mul => {
                     neon_get(f, *a);
                     neon_get(f, *b);
@@ -7084,9 +7382,13 @@ fn emit_neon(f: &mut Body, op: &crate::ir::NeonStmt, base: u32, func_addr: u32) 
         }
         MulAcc { ty, dst, a, b, sub } => {
             neon_get(f, *dst);
-            neon_get(f, *a);
-            neon_get(f, *b);
-            f.instruction(&if ty.float { simd_fmul(ty.bits) } else { simd_mul(ty.bits) });
+            if ty.bits == 8 {
+                emit_mul_i8(f, *a, *b);
+            } else {
+                neon_get(f, *a);
+                neon_get(f, *b);
+                f.instruction(&if ty.float { simd_fmul(ty.bits) } else { simd_mul(ty.bits) });
+            }
             f.instruction(&match (*sub, ty.float) {
                 (true, true) => simd_fsub(ty.bits),
                 (false, true) => simd_fadd(ty.bits),
@@ -7203,9 +7505,68 @@ fn emit_neon(f: &mut Body, op: &crate::ir::NeonStmt, base: u32, func_addr: u32) 
             }
             neon_set(f, *dst);
         }
+        AbdAcc { ty, dst, a, b } => {
+            // dst + (max(a, b) - min(a, b)), the overflow-free difference `vabd` uses.
+            neon_get(f, *a);
+            f.instruction(&W::LocalSet(L_V128A));
+            neon_get(f, *b);
+            f.instruction(&W::LocalSet(L_V128B));
+            neon_get(f, *dst);
+            f.instruction(&W::LocalGet(L_V128A));
+            f.instruction(&W::LocalGet(L_V128B));
+            f.instruction(&simd_max(ty.bits, ty.signed));
+            f.instruction(&simd_add(ty.bits));
+            f.instruction(&W::LocalGet(L_V128A));
+            f.instruction(&W::LocalGet(L_V128B));
+            f.instruction(&simd_min(ty.bits, ty.signed));
+            f.instruction(&simd_sub(ty.bits));
+            neon_set(f, *dst);
+        }
+        MulHigh { round, bits, dst, a, b, lane } => emit_mul_high(f, *round, *bits, *dst, *a, *b, *lane),
+        HighNarrow { sub, round, esize, dst, a, b } => {
+            let wide = *esize * 2;
+            neon_get(f, *a);
+            neon_get(f, *b);
+            f.instruction(&if *sub { simd_sub(wide) } else { simd_add(wide) });
+            if *round {
+                f.instruction(&W::V128Const(splat_lane_mask(wide, 1u64 << (*esize - 1))));
+                f.instruction(&simd_add(wide));
+            }
+            f.instruction(&W::LocalSet(L_V128A));
+            // Gather each wide lane's high half into the low doubleword.
+            let e = (*esize / 8) as usize;
+            let mut mask = [0u8; 16];
+            for (i, m) in mask.iter_mut().enumerate().take(8) {
+                *m = (i / e * 2 * e + e + i % e) as u8;
+            }
+            f.instruction(&W::LocalGet(L_V128A));
+            f.instruction(&W::LocalGet(L_V128A));
+            f.instruction(&W::I8x16Shuffle(mask));
+            neon_set(f, *dst);
+        }
+        BitwiseImm { clear, dst, val } => {
+            neon_get(f, *dst);
+            f.instruction(&W::V128Const(splat_lane_mask(64, *val)));
+            f.instruction(&if *clear { W::V128AndNot } else { W::V128Or });
+            neon_set(f, *dst);
+        }
         PairLong { acc, ty, dst, a } => {
             neon_get(f, *a);
-            f.instruction(&simd_extadd_pairwise(ty.bits, ty.signed));
+            if ty.bits == 32 {
+                // No `i64x2.extadd_pairwise`: the odd element is the lane's high half and the even
+                // one its low half, each extended by a shift.
+                f.instruction(&W::LocalTee(L_V128A));
+                f.instruction(&W::I32Const(32));
+                f.instruction(&simd_shr(64, ty.signed));
+                f.instruction(&W::LocalGet(L_V128A));
+                f.instruction(&W::I32Const(32));
+                f.instruction(&W::I64x2Shl);
+                f.instruction(&W::I32Const(32));
+                f.instruction(&simd_shr(64, ty.signed));
+                f.instruction(&W::I64x2Add);
+            } else {
+                f.instruction(&simd_extadd_pairwise(ty.bits, ty.signed));
+            }
             if *acc {
                 f.instruction(&W::LocalSet(L_V128A));
                 neon_get(f, *dst);
@@ -7524,16 +7885,18 @@ fn emit_neon(f: &mut Body, op: &crate::ir::NeonStmt, base: u32, func_addr: u32) 
             f.instruction(&W::I8x16Shuffle(mask));
             neon_set(f, *dst);
         }
-        ShiftReg { sat: _, ty, dst, src, amt } if ty.bits == 64 => {
+        ShiftReg { sat, round, ty, dst, src, amt } if *sat || *round => {
+            emit_shift_reg_round_sat(f, *sat, *round, *ty, *dst, *src, *amt);
+        }
+        ShiftReg { ty, dst, src, amt, .. } if ty.bits == 64 => {
             emit_shift_reg_64(f, ty.signed, *dst, *src, *amt);
         }
-        ShiftReg { sat: _, ty, dst, src, amt } => {
+        ShiftReg { ty, dst, src, amt, .. } => {
             // Per-lane variable shift-left by a signed amount (`vshl` register form): each lane of
             // `src` is shifted by the signed low byte of the matching `amt` lane; a negative amount
             // shifts right (arithmetic when the type is signed, else logical). wasm SIMD has no
-            // vector variable shift, so extract, shift, and reinsert each lane. `sat` (VQSHL) would
-            // additionally saturate the left-shift overflow; the unsaturated VSHL is emitted here and
-            // the saturating form is gated to lift as unsupported in `neon_emittable`.
+            // vector variable shift, so extract, shift, and reinsert each lane. The saturating and
+            // rounding forms are `emit_shift_reg_round_sat`'s, above.
             let w = ty.bits as i32;
             let signed = ty.signed;
             let lanes = 16 / (ty.bits as usize / 8);

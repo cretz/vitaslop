@@ -104,7 +104,8 @@ pub struct AudioState {
     /// description. A voice's channel count is its rack's - see `ngs::patch_get_info`.
     pub(crate) ngs_rack_channels: Vec<(u32, u32)>,
     /// The ONE port the host-side NGS mix is written into - see the election in
-    /// [`out_output`]. `None` until a port has been elected.
+    /// [`out_output`]. `None` until a port has been elected, and again once the title
+    /// releases that port.
     ///
     /// >>> THE NGS MASTER BUSS HAS ONE DESTINATION, AND WRITING IT TO EVERY PORT MULTIPLIES IT.
     /// A title holds SEVERAL output ports open at once (one measured title opens six, some at
@@ -961,6 +962,18 @@ pub(super) fn out_release_port(_ctx: &mut GuestCtx, st: &mut VitaState, port: i3
     {
         let backend = st.audio_state.ports.remove(pos).backend_port;
         st.audio.close_port(backend);
+        // The mix must not stay bound to a port that is gone: port ids are never reused, so
+        // nothing would match it again and every later NGS voice would go unheard. The next
+        // port to submit silence while a voice plays is elected in its place.
+        if st.audio_state.ngs_port == Some(port) {
+            st.audio_state.ngs_port = None;
+            tracing::info!(
+                target: "vitaslop::status",
+                port,
+                "NGS output port: the title released it, so the next port to submit a silent \
+                 grain while voices are playing takes the mix"
+            );
+        }
         0
     } else {
         -1
@@ -1004,6 +1017,31 @@ mod open_port_tests {
             b < super::IN_PORT_BASE,
             "out ports stay below the sceAudioIn range"
         );
+    }
+
+    /// Releasing the port that carries the NGS mix opens the election again; releasing any
+    /// other port leaves it alone. A title whose movie port was elected and then closed had
+    /// no NGS sound for the rest of the session.
+    #[test]
+    fn releasing_the_ngs_port_opens_the_election_again() {
+        let release = |st: &mut VitaState, port: i32| {
+            let mut regs = [0u32; REG_COUNT];
+            regs[0] = port as u32;
+            let mut vfp = [0u32; VFP_ARG_COUNT];
+            let mut bytes = vec![0u8; 64];
+            let mut mem = SliceMemory(&mut bytes);
+            let mut ctx = crate::host::GuestCtx::new(&mut regs, &mut vfp, &mut mem, 0);
+            super::out_release_port(&mut ctx, st);
+            regs[0] as i32
+        };
+        let mut st = VitaState::new(0, 64, Box::new(DeterministicWorld::default()));
+        let (movie, other, main) = (open(&mut st), open(&mut st), open(&mut st));
+        st.audio_state.ngs_port = Some(movie);
+        assert_eq!(release(&mut st, other), 0);
+        assert_eq!(st.audio_state.ngs_port, Some(movie), "another port closed");
+        assert_eq!(release(&mut st, movie), 0);
+        assert_eq!(st.audio_state.ngs_port, None, "its own port closed");
+        assert!(st.audio_state.ports.iter().any(|p| p.guest_port == main));
     }
 
     /// `sceAudioOutGetRestSample(port)` on `st`, returning r0.

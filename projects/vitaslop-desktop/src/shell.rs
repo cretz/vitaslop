@@ -847,6 +847,7 @@ impl Shell {
         self.poll_loading();
         // The game, if one runs.
         let mut exec = None;
+        let mut launch = None;
         let mut menu_request = false;
         if let Some(s) = self.session.as_mut() {
             s.tick(Some(size));
@@ -862,6 +863,7 @@ impl Shell {
                 s.last_tick = Instant::now();
             }
             exec = s.take_exec();
+            launch = s.guest.take_launch();
             // The pad's way into the menu (home, or start+select held) - see `Input::pump_gamepad`.
             if s.input.take_menu_request() && !self.menu_open {
                 menu_request = true;
@@ -869,7 +871,7 @@ impl Shell {
             if let Some(st) = s.stats(Instant::now()) {
                 self.stats = Some(st);
             }
-            if exec.is_none() && s.guest.finished() && self.fatal.is_none() {
+            if exec.is_none() && launch.is_none() && s.guest.finished() && self.fatal.is_none() {
                 self.fatal = Some(match s.guest.error() {
                     Some(e) => format!("ERROR\n{e}"),
                     None => format!("The game exited after {} frames.", s.guest.frames()),
@@ -894,6 +896,15 @@ impl Shell {
                 s.guest.flush_save(true);
             }
             self.start_exec(&id, Some(path));
+        }
+        // A launcher started another title of the library: that one takes over, through the same
+        // loading screen, with its own settings and saves.
+        if let Some(l) = launch {
+            if let Some(mut s) = self.session.take() {
+                s.guest.flush_save(true);
+            }
+            crate::log::file_line(&format!("launched {} from {}", l.title_id, self.playing.as_deref().unwrap_or("?")));
+            self.start(&l.title_id);
         }
         if self.gfx.is_none() || self.renderer.is_none() {
             return;
@@ -1057,6 +1068,10 @@ impl Shell {
             Ok(Ok(mut guest)) => {
                 let l = self.loading.take().unwrap();
                 if let Err(e) = guest.mount_addons(&library::addons_dir(&l.title_id)) {
+                    self.fatal = Some(format!("COULD NOT START\n{e}"));
+                    return;
+                }
+                if let Err(e) = guest.install_apps(&library::installed_apps()) {
                     self.fatal = Some(format!("COULD NOT START\n{e}"));
                     return;
                 }

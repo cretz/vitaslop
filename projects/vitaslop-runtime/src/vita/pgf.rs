@@ -244,6 +244,58 @@ pub(super) fn open_user_memory(
     font
 }
 
+/// SceFontHandle sceFontOpenUserFile(SceFontLibHandle libHandle, char *file, int mode,
+///                                   unsigned int *errorCode)
+///
+/// [`open_user_memory`] with the bytes read from a file instead of from guest memory.
+#[hostcall]
+pub(super) fn open_user_file(
+    ctx: &mut GuestCtx,
+    st: &mut VitaState,
+    lib: u32,
+    file: Ptr,
+    _mode: i32,
+    error_code: Ptr,
+) -> u32 {
+    let path = super::iofilemgr::read_cstr(ctx, file.addr());
+    let (font, err) = match st.read_file(&path) {
+        Some(bytes) => match st.fonts.open_user_file(lib, &bytes) {
+            Some(f) => (f, 0),
+            None if !st.fonts.lib_exists(lib) => (0, SCE_FONT_ERROR_INVALID_LIBID),
+            None => (0, SCE_FONT_ERROR_INVALID_FONT_DATA),
+        },
+        None => (0, SCE_FONT_ERROR_HANDLER_OPEN_FAILED),
+    };
+    tracing::debug!(target: "vitaslop::cb", path, font, err, "sceFontOpenUserFile");
+    if !error_code.is_null() {
+        ctx.write_u32(error_code.addr(), err as u32);
+    }
+    font
+}
+
+/// int sceFontFindOptimumFont(SceFontLibHandle libHandle, SceFontStyle *fontStyle,
+///                            unsigned int *errorCode)
+/// (and `scePvfFindOptimumFont`, the same call with the same codes)
+///
+/// The index of the SYSTEM font nearest the requested style. This host has one face to stand in
+/// for all of them, so whatever was asked for, the nearest is index 0 - which [`open`] then
+/// opens, or refuses when there is no face at all.
+#[hostcall]
+pub(super) fn find_optimum_font(
+    ctx: &mut GuestCtx,
+    st: &mut VitaState,
+    lib: u32,
+    _style: Ptr,
+    error_code: Ptr,
+) -> i32 {
+    let live = st.fonts.lib_exists(lib);
+    if !error_code.is_null() {
+        let err = if live { 0 } else { SCE_FONT_ERROR_INVALID_LIBID };
+        ctx.write_u32(error_code.addr(), err as u32);
+    }
+    if live { 0 } else { -1 }
+}
+
 /// int sceFontClose(SceFontHandle fontHandle)
 ///
 /// A handle that was never issued, or was already closed, is REFUSED rather than quietly

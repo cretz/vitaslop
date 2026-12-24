@@ -161,7 +161,7 @@ fn stmt_effect(s: &Stmt) -> (FlagMask, FlagMask) {
         }
         Stmt::MulLong { rdlo, rdhi, rn, rm, accumulate, .. } => {
             let mut r = value_reads(rn).union(value_reads(rm));
-            if *accumulate {
+            if *accumulate != crate::ir::MulLongAcc::None {
                 r = r.union(value_reads(&Value::Reg(*rdlo))).union(value_reads(&Value::Reg(*rdhi)));
             }
             (r, FlagMask::NONE)

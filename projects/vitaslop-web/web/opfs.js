@@ -468,7 +468,9 @@ export async function openTitleSync(id, { skip } = {}) {
 /// (`opfs.rs` ADDONS_PREFIX) - then its rePatch overlay's under `repatch/` (`REPATCH_PREFIX`).
 /// Only complete, ENABLED add-ons and overlays: a half-imported one is not one, and a turned-off
 /// one is not there as far as the game can tell.
-export async function listTitleFiles(id) {
+///
+/// `apps` (a run of a program that starts other titles - see `listApps`) lists the library too.
+export async function listTitleFiles(id, { apps = false } = {}) {
   const dir = await titleDir(id, { create: false });
   const out = [];
   for await (const [name, h] of dir.entries()) {
@@ -489,6 +491,25 @@ export async function listTitleFiles(id) {
     for await (const [name, h] of gen.entries()) {
       if (h.kind !== "file") continue;
       out.push([`${REPATCH}/${decodeName(name)}`, h]);
+    }
+  }
+  if (apps) out.push(...(await listApps()));
+  return out;
+}
+
+/// Every complete title in the library as a launcher sees it: its `sce_sys/` files (name, icon,
+/// pictures) under `apps/<title id>/` - the prefix the engine looks for (`opfs.rs` APPS_PREFIX).
+/// Only those: they are what a menu shows, and a library is gigabytes of everything else.
+async function listApps() {
+  const SYS = "files/sce_sys/";
+  const root = await navigator.storage.getDirectory();
+  const games = await root.getDirectoryHandle("games", { create: false });
+  const out = [];
+  for await (const [id, dir] of games.entries()) {
+    if (dir.kind !== "directory" || !(await isComplete(id))) continue;
+    for await (const [name, h] of dir.entries()) {
+      const path = decodeName(name);
+      if (h.kind === "file" && path.startsWith(SYS)) out.push([`apps/${id}/${path.slice("files/".length)}`, h]);
     }
   }
   return out;
@@ -571,7 +592,9 @@ const MAX_REQ = 32;
 /// Open `id`'s files on a storage worker and return a reader with the SAME interface as
 /// `syncReader` - `paths()`, `size(path)`, `read(path, offset, into)`, `close()` - whose
 /// reads come out of the shared page ring. Worker-only, like `syncReader`.
-export async function openTitleCached(id) {
+///
+/// `apps`: also list the library's titles, for a program that starts them (`listTitleFiles`).
+export async function openTitleCached(id, { apps = false } = {}) {
   const sab = new SharedArrayBuffer(DATA_OFF + SLOTS * PAGE);
   const h = new Int32Array(sab);
   const worker = new Worker("./storage-worker.js", { type: "module" });
@@ -581,7 +604,7 @@ export async function openTitleCached(id) {
       else if (e.data.type === "error") reject(new Error(e.data.message));
     };
     worker.onerror = (e) => reject(new Error(`storage worker failed: ${e.message || e}`));
-    worker.postMessage({ id, sab });
+    worker.postMessage({ id, sab, apps });
   });
   // From here the worker reports only failures; a read error is also flagged in `H.ERR`,
   // which is what the synchronous reader can see.
